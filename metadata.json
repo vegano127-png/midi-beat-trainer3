@@ -1,0 +1,6 @@
+{
+  "name": "핑거 드럼 트레이너",
+  "description": "JP-1 USB MIDI 입력/RGB LED 연동, 저지연 AudioTrack 드럼 사운드, BMS/DTX/JSON 채보 및 휴대폰/JP-1 모드를 지원하는 4x4 핑거 드럼 트레이너.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

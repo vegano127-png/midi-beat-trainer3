@@ -1,0 +1,1376 @@
+package com.example.ui
+
+import android.net.Uri
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import com.example.audio.SoundEngine
+import com.example.learning.CcTargetParam
+import com.example.learning.MidiLearnSubTab
+import com.example.learning.MidiLearningMissions
+import com.example.learning.MidiMission
+import com.example.learning.MissionDifficulty
+import com.example.learning.MissionJudgeEngine
+import com.example.midi.MidiControlChangeEvent
+import com.example.midi.MidiInputSource
+import com.example.midi.MidiLedMessageEncoder
+import com.example.midi.MidiLedMode
+import com.example.midi.MidiNoteEvent
+import com.example.midi.PadLedColor
+import com.example.rhythm.ActiveFallingNote
+import com.example.rhythm.AppPracticeMode
+import com.example.rhythm.BmsDtxParser
+import com.example.rhythm.ChartImportFeedback
+import com.example.rhythm.CustomChart
+import com.example.rhythm.DrumPadCatalog
+import com.example.rhythm.DrumPattern
+import com.example.rhythm.DrumTrainerUiState
+import com.example.rhythm.ImportedChartOutcome
+import com.example.rhythm.IndexedAudioFolder
+import com.example.rhythm.JudgmentPreset
+import com.example.rhythm.JudgmentWindows
+import com.example.rhythm.MidiMapPreset
+import com.example.rhythm.PadVisualState
+import com.example.rhythm.ParsedChartResult
+import com.example.rhythm.PlayDisplayMode
+import com.example.rhythm.RhythmJudgeEngine
+import com.example.rhythm.SafChartRepository
+import com.example.songs.BuiltInPracticeSong
+import com.example.songs.BuiltInPracticeSongs
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.floor
+import kotlin.math.pow
+import kotlin.math.roundToInt
+
+class TrainerViewModel(
+    private val midiInput: MidiInputSource,
+    private val soundEngine: SoundEngine,
+    private val chartRepository: SafChartRepository? = null,
+    private val judgeEngine: RhythmJudgeEngine = RhythmJudgeEngine(),
+    private val nanoTimeProvider: () -> Long = { System.nanoTime() }
+) : ViewModel() {
+
+    private var padNoteMap: MutableMap<Int, Int> =
+        DrumPadCatalog.defaultNoteMap(MidiMapPreset.MPC_STANDARD).toMutableMap()
+
+    // padIndex -> intensity (on-screen hit flash)
+    private val activePadHighlights = mutableMapOf<Int, Float>()
+    private val padDecayJobs = mutableMapOf<Int, Job>()
+
+    // Hardware JP-1 RGB LED state tracking to avoid redundant MIDI output traffic
+    private val currentHardwareLedColors = Array(16) { PadLedColor.OFF }
+    private val padLedHoldOffUntilNano = LongArray(16)
+
+    // Synchronized Audio Clock anchors
+    private var segmentStartAudioNs: Long = 0L
+    private var segmentStartBeat: Double = -4.0
+    private var nextMetronomeBeatToSchedule: Int = -4
+    private var chartZeroAudioNs: Long = 0L
+
+    private var currentBeat: Double = -4.0
+    private var lastWholeBeat: Int = -5
+    private var currentTimeMs: Double = -CUSTOM_COUNT_IN_MS.toDouble()
+    private var playbackJob: Job? = null
+
+    private var indexedAudioFolder: IndexedAudioFolder? = null
+
+    // Saved Drum Practice mode chart state so Song Practice does not overwrite user charts
+    private var drumPracticeCustomChart: CustomChart? = null
+    private var drumPracticeUseCustomChart: Boolean = false
+
+    // MIDI Learning Mode mission engine & clock
+    private val missionJudge = MissionJudgeEngine()
+    private var missionJob: Job? = null
+    private var missionStartAudioNs: Long = 0L
+    private var nextMissionMetronomeBeat: Int = 0
+    private var lastMissionWholeBeat: Int = -1
+
+    // Backing track cursor for Song Practice Mode
+    private var nextBackingNoteIndex: Int = 0
+
+    private val _uiState = MutableStateFlow(
+        DrumTrainerUiState(
+            padStates = buildPadStates(emptyList())
+        )
+    )
+    val uiState: StateFlow<DrumTrainerUiState> = _uiState.asStateFlow()
+
+    init {
+        midiInput.start()
+        applyAllCcDspToSoundEngine()
+
+        // Preload built-in first song sounds asynchronously so Song Practice starts instantly
+        BuiltInPracticeSongs.all.firstOrNull()?.let { firstSong ->
+            soundEngine.preloadBuiltInSounds(firstSong.allSoundKeys)
+        }
+
+        viewModelScope.launch {
+            midiInput.status.collect { status ->
+                _uiState.update { it.copy(midiStatus = status) }
+            }
+        }
+
+        viewModelScope.launch {
+            soundEngine.isReady.collect { ready ->
+                _uiState.update { it.copy(isAudioReady = ready) }
+            }
+        }
+
+        viewModelScope.launch {
+            soundEngine.customAudioStatus.collect { audioStatus ->
+                _uiState.update { it.copy(customAudioStatus = audioStatus) }
+            }
+        }
+
+        viewModelScope.launch {
+            soundEngine.audioClockStatus.collect { clockStatus ->
+                _uiState.update { it.copy(audioClockStatus = clockStatus) }
+            }
+        }
+
+        viewModelScope.launch {
+            midiInput.noteEvents.collect { event ->
+                handleMidiEvent(event)
+            }
+        }
+
+        viewModelScope.launch {
+            midiInput.ccEvents.collect { ccEvent ->
+                handleMidiCcEvent(ccEvent)
+            }
+        }
+    }
+
+    fun togglePlayback() {
+        if (_uiState.value.isPlaying) {
+            stopPlayback()
+        } else {
+            startPlayback()
+        }
+    }
+
+    fun startPlayback() {
+        if (_uiState.value.isPlaying) return
+        judgeEngine.reset()
+        soundEngine.clearScheduledAudio()
+        clearAllHardwareLeds()
+
+        val customMode = _uiState.value.isCustomChartMode
+        val startAudioNs = soundEngine.currentAudioTimeNanos(nanoTimeProvider())
+
+        segmentStartAudioNs = startAudioNs
+        segmentStartBeat = if (customMode) -3.0 else -4.0
+        nextMetronomeBeatToSchedule = segmentStartBeat.toInt()
+        chartZeroAudioNs = startAudioNs + CUSTOM_COUNT_IN_MS * 1_000_000L
+        nextBackingNoteIndex = 0
+
+        currentBeat = segmentStartBeat
+        lastWholeBeat = segmentStartBeat.toInt() - 1
+        currentTimeMs = -CUSTOM_COUNT_IN_MS.toDouble()
+
+        _uiState.update {
+            it.copy(
+                isPlaying = true,
+                isCountIn = true,
+                currentBeatInBar = 0,
+                chartElapsedMs = 0L,
+                lastJudgment = null,
+                stats = judgeEngine.stats,
+                fallingNotes = emptyList()
+            )
+        }
+
+        playbackJob?.cancel()
+        playbackJob = viewModelScope.launch {
+            while (isActive && _uiState.value.isPlaying) {
+                val nowSystemNs = nanoTimeProvider()
+                val nowAudioNs = soundEngine.currentAudioTimeNanos(nowSystemNs)
+                val bpm = _uiState.value.bpm
+
+                currentBeat = computeBeatAtAudioNs(nowAudioNs, bpm)
+
+                val wholeBeat = floor(currentBeat).toInt()
+                var beatInBar = _uiState.value.currentBeatInBar
+                if (wholeBeat > lastWholeBeat) {
+                    lastWholeBeat = wholeBeat
+                    beatInBar = ((wholeBeat % 4) + 4) % 4
+                }
+
+                // Sample-accurate metronome scheduling ahead of hardware output latency
+                val scheduleAheadBeats = (AUDIO_SCHEDULE_HORIZON_MS * bpm) / 60_000.0
+                val scheduleHorizonBeat = floor(currentBeat + scheduleAheadBeats).toInt()
+                while (nextMetronomeBeatToSchedule <= scheduleHorizonBeat) {
+                    val beatIdx = nextMetronomeBeatToSchedule++
+                    if (_uiState.value.isMetronomeEnabled) {
+                        val beatAudioNs = beatToAudioNs(beatIdx.toDouble(), bpm)
+                        val isAccent = (((beatIdx % 4) + 4) % 4) == 0
+                        if (beatAudioNs <= nowAudioNs) {
+                            soundEngine.playMetronome(accent = isAccent)
+                        } else {
+                            soundEngine.scheduleMetronomeAtAudioTimeNs(
+                                targetAudioTimeNs = beatAudioNs,
+                                accent = isAccent
+                            )
+                        }
+                    }
+                }
+
+                if (_uiState.value.isCustomChartMode) {
+                    currentTimeMs = (nowAudioNs - chartZeroAudioNs) / 1_000_000.0
+
+                    if (_uiState.value.appMode == AppPracticeMode.SONG_PRACTICE &&
+                        _uiState.value.songPractice.isAccompanimentEnabled
+                    ) {
+                        val backing = _uiState.value.songPractice.selectedSong?.backingNotes.orEmpty()
+                        val horizonMs = currentTimeMs + AUDIO_SCHEDULE_HORIZON_MS
+                        while (nextBackingNoteIndex < backing.size) {
+                            val bNote = backing[nextBackingNoteIndex]
+                            if (bNote.timeMs <= horizonMs) {
+                                nextBackingNoteIndex++
+                                if (bNote.timeMs >= currentTimeMs - 20.0) {
+                                    val targetAudioNs = chartZeroAudioNs + bNote.timeMs * 1_000_000L
+                                    soundEngine.scheduleCustomSoundAtAudioTimeNs(
+                                        soundName = bNote.sound,
+                                        padIndex = bNote.lane,
+                                        targetAudioTimeNs = targetAudioNs,
+                                        velocity = 86
+                                    )
+                                }
+                            } else {
+                                break
+                            }
+                        }
+                    }
+
+                    if (_uiState.value.isAutoPlayEnabled) {
+                        val cues = judgeEngine.collectAutoPlayAudioCues(
+                            currentTimeMs = currentTimeMs,
+                            scheduleHorizonMs = AUDIO_SCHEDULE_HORIZON_MS
+                        )
+                        cues.forEach { cue ->
+                            val targetAudioNs = chartZeroAudioNs + (cue.targetTimeMs * 1_000_000.0).toLong()
+                            soundEngine.scheduleCustomSoundAtAudioTimeNs(
+                                soundName = cue.soundName.orEmpty(),
+                                padIndex = cue.padIndex,
+                                targetAudioTimeNs = targetAudioNs,
+                                velocity = 112
+                            )
+                        }
+                    }
+
+                    val stepResult = judgeEngine.updateMs(
+                        currentTimeMs = currentTimeMs,
+                        autoPlay = _uiState.value.isAutoPlayEnabled
+                    )
+
+                    stepResult.expiredMisses.forEach { miss ->
+                        turnOffPadLedAfterJudgment(miss.padIndex)
+                    }
+                    stepResult.autoTriggered.forEach { auto ->
+                        highlightPad(auto.padIndex, 0.9f)
+                        if (!auto.wasAudioPreScheduled) {
+                            playNoteOrFallback(auto.padIndex, auto.soundName, velocity = 112)
+                        }
+                        turnOffPadLedAfterJudgment(auto.padIndex)
+                    }
+
+                    val activeLeadPads = judgeEngine.padsWithinLeadTimeMs(
+                        currentTimeMs = currentTimeMs,
+                        leadWindowMs = HARDWARE_LED_LEAD_MS
+                    )
+                    syncHardwareTimelineLeds(activeLeadPads)
+
+                    val visibleNotes = judgeEngine.visibleFallingNotesMs(currentTimeMs)
+                    val latestFeedback = stepResult.autoTriggered.lastOrNull()?.feedback
+                        ?: stepResult.expiredMisses.lastOrNull()
+
+                    _uiState.update { current ->
+                        current.copy(
+                            currentBeatInBar = beatInBar,
+                            isCountIn = currentTimeMs < 0.0,
+                            chartElapsedMs = currentTimeMs.toLong().coerceAtLeast(0L),
+                            fallingNotes = visibleNotes,
+                            padStates = buildPadStates(visibleNotes),
+                            stats = judgeEngine.stats,
+                            lastJudgment = latestFeedback ?: current.lastJudgment
+                        )
+                    }
+
+                    if (judgeEngine.isCustomChartFinished(currentTimeMs)) {
+                        stopPlayback(resetStats = false)
+                        break
+                    }
+                } else {
+                    val expiredMisses = judgeEngine.update(currentBeat, bpm)
+                    expiredMisses.forEach { miss ->
+                        turnOffPadLedAfterJudgment(miss.padIndex)
+                    }
+
+                    val activeLeadPads = judgeEngine.padsWithinLeadTime(
+                        currentBeat = currentBeat,
+                        bpm = bpm,
+                        leadWindowMs = HARDWARE_LED_LEAD_MS
+                    )
+                    syncHardwareTimelineLeds(activeLeadPads)
+
+                    val visibleNotes = judgeEngine.visibleFallingNotes(currentBeat, bpm)
+                    val latestMiss = expiredMisses.lastOrNull()
+
+                    _uiState.update { current ->
+                        current.copy(
+                            currentBeatInBar = beatInBar,
+                            isCountIn = currentBeat < 0.0,
+                            fallingNotes = visibleNotes,
+                            padStates = buildPadStates(visibleNotes),
+                            stats = judgeEngine.stats,
+                            lastJudgment = latestMiss ?: current.lastJudgment
+                        )
+                    }
+                }
+
+                delay(8L)
+            }
+        }
+    }
+
+    fun stopPlayback(resetStats: Boolean = true) {
+        playbackJob?.cancel()
+        playbackJob = null
+        soundEngine.clearScheduledAudio()
+        if (resetStats) {
+            judgeEngine.reset()
+        }
+        clearAllHardwareLeds()
+        _uiState.update {
+            it.copy(
+                isPlaying = false,
+                isCountIn = false,
+                currentBeatInBar = 0,
+                chartElapsedMs = 0L,
+                fallingNotes = emptyList(),
+                padStates = buildPadStates(emptyList())
+            )
+        }
+    }
+
+    private fun computeBeatAtAudioNs(audioNs: Long, bpm: Int): Double {
+        return segmentStartBeat + ((audioNs - segmentStartAudioNs) / 60_000_000_000.0) * bpm.coerceAtLeast(30)
+    }
+
+    private fun beatToAudioNs(beat: Double, bpm: Int): Long {
+        val deltaBeats = beat - segmentStartBeat
+        val deltaNs = (deltaBeats * 60_000_000_000.0 / bpm.coerceAtLeast(30)).toLong()
+        return segmentStartAudioNs + deltaNs
+    }
+
+    // --- Note Speed & Judgment Windows ---
+
+    fun setNoteSpeed(speed: Float) {
+        val clamped = speed.coerceIn(MIN_NOTE_SPEED, MAX_NOTE_SPEED)
+        val snapped = (clamped * 20f).roundToInt() / 20f
+        val effectiveLookahead = (BASE_LOOKAHEAD_MS / snapped).roundToInt().coerceIn(500, 4000)
+        judgeEngine.setLookaheadMs(effectiveLookahead.toDouble())
+
+        _uiState.update { current ->
+            val updatedNotes = if (current.isPlaying) {
+                val nowAudioNs = soundEngine.currentAudioTimeNanos(nanoTimeProvider())
+                if (current.isCustomChartMode) {
+                    val tMs = (nowAudioNs - chartZeroAudioNs) / 1_000_000.0
+                    judgeEngine.visibleFallingNotesMs(tMs)
+                } else {
+                    val b = computeBeatAtAudioNs(nowAudioNs, current.bpm)
+                    judgeEngine.visibleFallingNotes(b, current.bpm)
+                }
+            } else {
+                current.fallingNotes
+            }
+            current.copy(
+                noteSpeed = snapped,
+                lookaheadMs = effectiveLookahead,
+                fallingNotes = updatedNotes
+            )
+        }
+    }
+
+    fun adjustNoteSpeed(delta: Float) {
+        setNoteSpeed(_uiState.value.noteSpeed + delta)
+    }
+
+    fun applyJudgmentPreset(preset: JudgmentPreset) {
+        setJudgmentWindows(preset.windows)
+    }
+
+    fun adjustPerfectWindow(deltaMs: Int) {
+        val next = _uiState.value.judgmentWindows.let { it.withPerfect(it.perfectMs + deltaMs) }
+        setJudgmentWindows(next)
+    }
+
+    fun adjustGoodWindow(deltaMs: Int) {
+        val next = _uiState.value.judgmentWindows.let { it.withGood(it.goodMs + deltaMs) }
+        setJudgmentWindows(next)
+    }
+
+    fun adjustMissWindow(deltaMs: Int) {
+        val next = _uiState.value.judgmentWindows.let { it.withMiss(it.missMs + deltaMs) }
+        setJudgmentWindows(next)
+    }
+
+    fun setJudgmentWindows(windows: JudgmentWindows) {
+        judgeEngine.setJudgmentWindows(windows)
+        _uiState.update { it.copy(judgmentWindows = windows) }
+    }
+
+    fun playClockTestClick() {
+        soundEngine.playMetronome(accent = true)
+    }
+
+    // --- JP-1 RGB LED Control ---
+
+    fun setPadColor(padIndex: Int, color: PadLedColor) {
+        if (padIndex !in 0..15) return
+        if (currentHardwareLedColors[padIndex] == color) return
+        sendPadLedInternal(padIndex, color)
+    }
+
+    fun selectTestLedPad(padIndex: Int) {
+        if (padIndex !in 0..15) return
+        _uiState.update { it.copy(testLedPadIndex = padIndex) }
+        soundEngine.playPad(padIndex, 95)
+    }
+
+    fun selectTestLedColor(color: PadLedColor) {
+        _uiState.update { it.copy(testLedColor = color) }
+    }
+
+    fun sendTestPadColor() {
+        val state = _uiState.value
+        sendPadLedInternal(state.testLedPadIndex, state.testLedColor)
+        if (state.testLedColor != PadLedColor.OFF) {
+            highlightPad(state.testLedPadIndex, 0.9f)
+            soundEngine.playPad(state.testLedPadIndex, 110)
+        }
+    }
+
+    fun clearAllHardwareLeds() {
+        for (padIndex in 0 until 16) {
+            padLedHoldOffUntilNano[padIndex] = 0L
+            if (currentHardwareLedColors[padIndex] != PadLedColor.OFF) {
+                sendPadLedInternal(padIndex, PadLedColor.OFF)
+            }
+        }
+    }
+
+    fun setLedMode(mode: MidiLedMode) {
+        clearAllHardwareLeds()
+        _uiState.update { it.copy(ledMode = mode) }
+    }
+
+    fun adjustLedChannel(delta: Int) {
+        clearAllHardwareLeds()
+        _uiState.update { current ->
+            val next = (current.ledChannel + delta).coerceIn(0, 15)
+            current.copy(ledChannel = next)
+        }
+    }
+
+    fun toggleHardwareLedEnabled() {
+        val next = !_uiState.value.isHardwareLedEnabled
+        _uiState.update { it.copy(isHardwareLedEnabled = next) }
+        if (!next) {
+            clearAllHardwareLeds()
+        }
+    }
+
+    private fun turnOffPadLedAfterJudgment(padIndex: Int) {
+        if (padIndex !in 0..15) return
+        padLedHoldOffUntilNano[padIndex] = nanoTimeProvider() + POST_JUDGMENT_BLINK_NS
+        if (currentHardwareLedColors[padIndex] != PadLedColor.OFF) {
+            sendPadLedInternal(padIndex, PadLedColor.OFF)
+        }
+    }
+
+    private fun syncHardwareTimelineLeds(activeLeadPads: Set<Int>) {
+        if (!_uiState.value.isHardwareLedEnabled) return
+        val now = nanoTimeProvider()
+        for (pad in DrumPadCatalog.pads) {
+            val padIndex = pad.index
+            val isHeldOff = now < padLedHoldOffUntilNano[padIndex]
+            val targetColor = if (padIndex in activeLeadPads && !isHeldOff) {
+                PadLedColor.forCategory(pad.category)
+            } else {
+                PadLedColor.OFF
+            }
+            if (currentHardwareLedColors[padIndex] != targetColor) {
+                sendPadLedInternal(padIndex, targetColor)
+            }
+        }
+    }
+
+    private fun sendPadLedInternal(padIndex: Int, color: PadLedColor) {
+        val state = _uiState.value
+        val midiNote = padNoteMap[padIndex] ?: DrumPadCatalog.pads[padIndex].defaultMidiNote
+        val bytes = MidiLedMessageEncoder.encodePadColor(
+            mode = state.ledMode,
+            channel = state.ledChannel,
+            midiNote = midiNote,
+            color = color
+        )
+        currentHardwareLedColors[padIndex] = color
+        val desc = "패드 ${padIndex + 1} (노트 $midiNote) → ${color.label}"
+        midiInput.sendMidi(bytes, desc)
+    }
+
+    // --- Rhythm / Audio / Chart Controls ---
+
+    fun adjustBpm(delta: Int) {
+        setBpm(_uiState.value.bpm + delta)
+    }
+
+    fun setBpm(newBpm: Int) {
+        val clamped = newBpm.coerceIn(50, 200)
+        val oldBpm = _uiState.value.bpm
+        if (clamped == oldBpm) return
+
+        if (_uiState.value.isPlaying) {
+            val nowAudioNs = soundEngine.currentAudioTimeNanos(nanoTimeProvider())
+            segmentStartBeat = computeBeatAtAudioNs(nowAudioNs, oldBpm)
+            segmentStartAudioNs = nowAudioNs
+            currentBeat = segmentStartBeat
+            soundEngine.clearScheduledAudio()
+            nextMetronomeBeatToSchedule = floor(segmentStartBeat).toInt() + 1
+        }
+        _uiState.update { it.copy(bpm = clamped) }
+    }
+
+    fun toggleMetronome() {
+        val next = !_uiState.value.isMetronomeEnabled
+        if (!next) {
+            soundEngine.clearScheduledAudio()
+        }
+        _uiState.update { it.copy(isMetronomeEnabled = next) }
+    }
+
+    fun setDisplayMode(mode: PlayDisplayMode) {
+        _uiState.update { it.copy(displayMode = mode) }
+    }
+
+    fun toggleDisplayMode() {
+        _uiState.update { current ->
+            val next = if (current.displayMode == PlayDisplayMode.PHONE) {
+                PlayDisplayMode.JP1
+            } else {
+                PlayDisplayMode.PHONE
+            }
+            current.copy(displayMode = next)
+        }
+    }
+
+    fun toggleAutoPlay() {
+        val next = !_uiState.value.isAutoPlayEnabled
+        if (!next) {
+            soundEngine.clearScheduledAudio()
+        }
+        _uiState.update { it.copy(isAutoPlayEnabled = next) }
+    }
+
+    fun selectPattern(pattern: DrumPattern) {
+        val wasPlaying = _uiState.value.isPlaying
+        if (wasPlaying) {
+            stopPlayback()
+        }
+        drumPracticeUseCustomChart = false
+        judgeEngine.setPattern(pattern)
+        _uiState.update {
+            it.copy(
+                isCustomChartMode = false,
+                selectedPattern = pattern,
+                lastJudgment = null,
+                stats = judgeEngine.stats
+            )
+        }
+        if (wasPlaying) {
+            startPlayback()
+        }
+    }
+
+    fun loadCustomChart(chart: CustomChart) {
+        val wasPlaying = _uiState.value.isPlaying
+        if (wasPlaying) {
+            stopPlayback()
+        }
+        drumPracticeCustomChart = chart
+        drumPracticeUseCustomChart = true
+        judgeEngine.setCustomChart(chart)
+        _uiState.update {
+            it.copy(
+                isCustomChartMode = true,
+                customChart = chart,
+                chartDurationMs = chart.durationMs,
+                chartElapsedMs = 0L,
+                customChartError = null,
+                lastJudgment = null,
+                stats = judgeEngine.stats
+            )
+        }
+        indexedAudioFolder?.let { folder ->
+            viewModelScope.launch {
+                stageAndLoadAudio(folder, chart)
+            }
+        }
+    }
+
+    fun onChartFileSelected(uri: Uri) {
+        val repo = chartRepository ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(customChartError = null) }
+            val outcome = repo.importChartFile(uri)
+            applyImportedOutcome(outcome)
+        }
+    }
+
+    fun importChartContent(content: String, fileName: String) {
+        val formatLabel = BmsDtxParser.detectFormat(fileName)?.label
+            ?: fileName.substringAfterLast('.', "UNKNOWN").uppercase()
+        val outcome = ImportedChartOutcome(
+            fileName = fileName,
+            formatLabel = formatLabel,
+            result = BmsDtxParser.parseByExtension(content, fileName)
+        )
+        applyImportedOutcome(outcome)
+    }
+
+    fun dismissImportFeedback() {
+        _uiState.update { it.copy(chartImportFeedback = null, customChartError = null) }
+    }
+
+    private fun applyImportedOutcome(outcome: ImportedChartOutcome) {
+        outcome.result
+            .onSuccess { parsed ->
+                applyParsedChartResult(outcome.fileName, parsed)
+            }
+            .onFailure { err ->
+                val errorText = err.message ?: "${outcome.formatLabel} 파일을 파싱하지 못했습니다."
+                _uiState.update {
+                    it.copy(
+                        customChartError = errorText,
+                        chartImportFeedback = ChartImportFeedback(
+                            isSuccess = false,
+                            message = errorText,
+                            fileName = outcome.fileName,
+                            formatLabel = outcome.formatLabel
+                        )
+                    )
+                }
+            }
+    }
+
+    private fun applyParsedChartResult(fileName: String, parsed: ParsedChartResult) {
+        val chart = parsed.toCustomChart()
+        loadCustomChart(chart)
+        val syncedBpm = parsed.bpm.roundToInt().coerceIn(50, 200)
+        val feedback = ChartImportFeedback(
+            isSuccess = true,
+            message = "${parsed.format.label} 파싱 완료: 총 ${parsed.notes.size}개의 노트를 불러왔습니다.",
+            fileName = fileName,
+            formatLabel = parsed.format.label,
+            title = parsed.title,
+            bpm = parsed.bpm,
+            noteCount = parsed.notes.size,
+            previewNotes = parsed.firstTenNotes
+        )
+        _uiState.update {
+            it.copy(
+                bpm = if (parsed.bpm > 0.0) syncedBpm else it.bpm,
+                customChartError = null,
+                chartImportFeedback = feedback
+            )
+        }
+    }
+
+    fun onChartFolderSelected(treeUri: Uri) {
+        val repo = chartRepository ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(customChartError = null) }
+            repo.scanFolder(treeUri)
+                .onSuccess { folder ->
+                    indexedAudioFolder = folder
+                    _uiState.update { it.copy(customFolderName = folder.folderName) }
+
+                    var activeChart = _uiState.value.customChart
+                    if (folder.chartJsonUri != null) {
+                        val outcome = repo.importChartFile(folder.chartJsonUri)
+                        outcome.result
+                            .onSuccess { parsed ->
+                                activeChart = parsed.toCustomChart()
+                                applyParsedChartResult(outcome.fileName, parsed)
+                            }
+                            .onFailure { err ->
+                                val errorText = err.message ?: "폴더 내 채보를 파싱하지 못했습니다."
+                                _uiState.update {
+                                    it.copy(
+                                        customChartError = errorText,
+                                        chartImportFeedback = ChartImportFeedback(
+                                            isSuccess = false,
+                                            message = errorText,
+                                            fileName = outcome.fileName,
+                                            formatLabel = outcome.formatLabel
+                                        )
+                                    )
+                                }
+                            }
+                    }
+
+                    stageAndLoadAudio(folder, activeChart)
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(customChartError = err.message ?: "선택한 폴더를 스캔하지 못했습니다.")
+                    }
+                }
+        }
+    }
+
+    private suspend fun stageAndLoadAudio(folder: IndexedAudioFolder, chart: CustomChart?) {
+        val repo = chartRepository ?: return
+        val requested = chart?.referencedSounds ?: emptySet()
+        val staged = repo.stageAudioFilesToCache(folder, requested)
+        if (staged.isEmpty()) {
+            _uiState.update {
+                it.copy(
+                    customChartError = if (requested.isNotEmpty()) {
+                        "'${folder.folderName}' 폴더에서 일치하는 오디오 파일을 찾지 못했습니다."
+                    } else {
+                        "'${folder.folderName}' 폴더에 오디오 파일이 없습니다."
+                    }
+                )
+            }
+            soundEngine.clearCustomSamples()
+        } else {
+            soundEngine.loadCustomSamples(staged)
+        }
+    }
+
+    fun clearCustomChartMode() {
+        stopPlayback()
+        drumPracticeUseCustomChart = false
+        judgeEngine.setPattern(_uiState.value.selectedPattern)
+        _uiState.update {
+            it.copy(
+                isCustomChartMode = false,
+                lastJudgment = null,
+                stats = judgeEngine.stats
+            )
+        }
+    }
+
+    // --- Top-Level Mode Switching & Song Practice Mode ---
+
+    fun setAppMode(mode: AppPracticeMode) {
+        val current = _uiState.value
+        if (current.appMode == mode) return
+
+        stopPlayback()
+        stopMission()
+
+        when (mode) {
+            AppPracticeMode.DRUM_PRACTICE -> {
+                val savedChart = drumPracticeCustomChart
+                if (drumPracticeUseCustomChart && savedChart != null) {
+                    judgeEngine.setCustomChart(savedChart)
+                    _uiState.update {
+                        it.copy(
+                            appMode = mode,
+                            isCustomChartMode = true,
+                            customChart = savedChart,
+                            chartDurationMs = savedChart.durationMs,
+                            chartElapsedMs = 0L,
+                            lastJudgment = null,
+                            stats = judgeEngine.stats
+                        )
+                    }
+                } else {
+                    judgeEngine.setPattern(current.selectedPattern)
+                    _uiState.update {
+                        it.copy(
+                            appMode = mode,
+                            isCustomChartMode = false,
+                            customChart = savedChart,
+                            lastJudgment = null,
+                            stats = judgeEngine.stats
+                        )
+                    }
+                }
+            }
+            AppPracticeMode.MIDI_LEARNING -> {
+                _uiState.update { it.copy(appMode = mode) }
+            }
+            AppPracticeMode.SONG_PRACTICE -> {
+                val song = current.songPractice.selectedSong ?: BuiltInPracticeSongs.all.first()
+                _uiState.update { it.copy(appMode = mode) }
+                applyPracticeSong(song)
+            }
+        }
+    }
+
+    fun selectPracticeSong(song: BuiltInPracticeSong) {
+        if (_uiState.value.isPlaying) {
+            stopPlayback()
+        }
+        applyPracticeSong(song)
+    }
+
+    private fun applyPracticeSong(song: BuiltInPracticeSong) {
+        soundEngine.preloadBuiltInSounds(song.allSoundKeys)
+        judgeEngine.setCustomChart(song.chart)
+        _uiState.update { current ->
+            current.copy(
+                isCustomChartMode = true,
+                customChart = song.chart,
+                chartDurationMs = song.chart.durationMs,
+                chartElapsedMs = 0L,
+                bpm = song.bpm,
+                lastJudgment = null,
+                stats = judgeEngine.stats,
+                songPractice = current.songPractice.copy(selectedSong = song)
+            )
+        }
+    }
+
+    fun toggleSongAccompaniment() {
+        _uiState.update { current ->
+            val next = !current.songPractice.isAccompanimentEnabled
+            current.copy(
+                songPractice = current.songPractice.copy(isAccompanimentEnabled = next)
+            )
+        }
+    }
+
+    // --- MIDI Learning Mode: CC Explorer & DSP Mapping ---
+
+    fun setMidiLearnSubTab(tab: MidiLearnSubTab) {
+        if (tab != MidiLearnSubTab.MISSIONS && _uiState.value.midiLearning.evaluation.isRunning) {
+            stopMission()
+        }
+        _uiState.update { current ->
+            current.copy(midiLearning = current.midiLearning.copy(activeSubTab = tab))
+        }
+    }
+
+    fun startCcLearn(param: CcTargetParam?) {
+        _uiState.update { current ->
+            val next = if (current.midiLearning.learningCcParam == param) null else param
+            current.copy(midiLearning = current.midiLearning.copy(learningCcParam = next))
+        }
+    }
+
+    fun adjustBindingCcNumber(param: CcTargetParam, delta: Int) {
+        _uiState.update { current ->
+            val bindings = current.midiLearning.ccBindings.toMutableMap()
+            val existing = bindings[param] ?: return@update current
+            val nextCc = (existing.ccNumber + delta).coerceIn(0, 127)
+            bindings[param] = existing.copy(ccNumber = nextCc)
+            current.copy(
+                midiLearning = current.midiLearning.copy(
+                    ccBindings = bindings,
+                    learningCcParam = null
+                )
+            )
+        }
+    }
+
+    fun setCcParamValue(param: CcTargetParam, rawValue: Int) {
+        val clamped = rawValue.coerceIn(0, 127)
+        _uiState.update { current ->
+            val bindings = current.midiLearning.ccBindings.toMutableMap()
+            val existing = bindings[param] ?: return@update current
+            bindings[param] = existing.copy(value = clamped)
+            current.copy(
+                midiLearning = current.midiLearning.copy(ccBindings = bindings)
+            )
+        }
+        applyCcParamDsp(param, clamped)
+    }
+
+    fun resetCcMappings() {
+        _uiState.update { current ->
+            current.copy(
+                midiLearning = current.midiLearning.copy(
+                    ccBindings = CcTargetParam.entries.associateWith {
+                        com.example.learning.CcBinding(it)
+                    },
+                    learningCcParam = null
+                )
+            )
+        }
+        applyAllCcDspToSoundEngine()
+    }
+
+    private fun handleMidiCcEvent(ccEvent: MidiControlChangeEvent) {
+        _uiState.update { current ->
+            val learnState = current.midiLearning
+            val updatedDetected = learnState.detectedCcValues.toMutableMap().apply {
+                put(ccEvent.controller, ccEvent.value)
+            }
+            val updatedBindings = learnState.ccBindings.toMutableMap()
+            var nextLearningParam = learnState.learningCcParam
+
+            if (nextLearningParam != null) {
+                val target = updatedBindings[nextLearningParam]
+                if (target != null) {
+                    updatedBindings[nextLearningParam] = target.copy(
+                        ccNumber = ccEvent.controller,
+                        value = ccEvent.value
+                    )
+                }
+                nextLearningParam = null
+            }
+
+            updatedBindings.values
+                .filter { it.ccNumber == ccEvent.controller }
+                .forEach { binding ->
+                    updatedBindings[binding.param] = binding.copy(value = ccEvent.value)
+                }
+
+            current.copy(
+                midiLearning = learnState.copy(
+                    lastCcEvent = ccEvent,
+                    detectedCcValues = updatedDetected,
+                    ccBindings = updatedBindings,
+                    learningCcParam = nextLearningParam
+                )
+            )
+        }
+        applyAllCcDspToSoundEngine()
+    }
+
+    private fun applyAllCcDspToSoundEngine() {
+        val bindings = _uiState.value.midiLearning.ccBindings
+        bindings.forEach { (param, binding) ->
+            applyCcParamDsp(param, binding.value)
+        }
+    }
+
+    private fun applyCcParamDsp(param: CcTargetParam, ccValue: Int) {
+        val norm = (ccValue.coerceIn(0, 127) / 127f)
+        when (param) {
+            CcTargetParam.MASTER_VOLUME -> {
+                soundEngine.setMasterVolume(norm)
+            }
+            CcTargetParam.DRUM_PITCH -> {
+                // CC 64 -> 1.0x pitch; 0 -> 0.5x (-12 st); 127 -> 2.0x (+12 st)
+                val semitones = ((ccValue - 64) / 63.0) * 12.0
+                val ratio = 2.0.pow(semitones / 12.0).toFloat()
+                soundEngine.setDrumPitchRatio(ratio)
+            }
+            CcTargetParam.FILTER_BRIGHTNESS -> {
+                soundEngine.setFilterBrightness(norm)
+            }
+        }
+    }
+
+    // --- MIDI Learning Mode: 30 Missions & Simultaneous/Beat Judgment ---
+
+    fun selectMissionDifficulty(difficulty: MissionDifficulty) {
+        val list = MidiLearningMissions.byDifficulty(difficulty)
+        val first = list.firstOrNull() ?: return
+        stopMission()
+        val eval = missionJudge.startMission(first).let { missionJudge.stopMission() }
+        _uiState.update { current ->
+            current.copy(
+                midiLearning = current.midiLearning.copy(
+                    selectedDifficulty = difficulty,
+                    selectedMission = first,
+                    missionBpm = first.recommendedBpm,
+                    evaluation = eval
+                )
+            )
+        }
+    }
+
+    fun selectMission(mission: MidiMission) {
+        stopMission()
+        missionJudge.startMission(mission)
+        val idleEval = missionJudge.stopMission()
+        _uiState.update { current ->
+            current.copy(
+                midiLearning = current.midiLearning.copy(
+                    selectedDifficulty = mission.difficulty,
+                    selectedMission = mission,
+                    missionBpm = mission.recommendedBpm,
+                    evaluation = idleEval
+                )
+            )
+        }
+    }
+
+    fun selectNextMission() {
+        val all = MidiLearningMissions.all
+        val current = _uiState.value.midiLearning.selectedMission
+        val idx = all.indexOfFirst { it.id == current.id }
+        val next = if (idx in 0 until all.lastIndex) all[idx + 1] else all.first()
+        selectMission(next)
+    }
+
+    fun adjustMissionBpm(delta: Int) {
+        _uiState.update { current ->
+            val next = (current.midiLearning.missionBpm + delta).coerceIn(50, 160)
+            current.copy(midiLearning = current.midiLearning.copy(missionBpm = next))
+        }
+    }
+
+    fun toggleMissionMetronome() {
+        val next = !_uiState.value.midiLearning.isMetronomeEnabled
+        if (!next) {
+            soundEngine.clearScheduledAudio()
+        }
+        _uiState.update { current ->
+            current.copy(midiLearning = current.midiLearning.copy(isMetronomeEnabled = next))
+        }
+    }
+
+    fun toggleMissionRunning() {
+        if (_uiState.value.midiLearning.evaluation.isRunning) {
+            stopMission()
+        } else {
+            startMission()
+        }
+    }
+
+    fun startMission() {
+        val mission = _uiState.value.midiLearning.selectedMission
+        missionJob?.cancel()
+        soundEngine.clearScheduledAudio()
+        clearAllHardwareLeds()
+
+        val startAudioNs = soundEngine.currentAudioTimeNanos(nanoTimeProvider())
+        missionStartAudioNs = startAudioNs
+        nextMissionMetronomeBeat = 0
+        lastMissionWholeBeat = -1
+
+        val eval = missionJudge.startMission(mission)
+        syncHardwareTimelineLeds(eval.nextExpectedPads)
+
+        _uiState.update { current ->
+            current.copy(
+                midiLearning = current.midiLearning.copy(
+                    currentBeatInBar = 0,
+                    evaluation = eval
+                )
+            )
+        }
+
+        missionJob = viewModelScope.launch {
+            while (isActive && _uiState.value.midiLearning.evaluation.isRunning) {
+                val nowAudioNs = soundEngine.currentAudioTimeNanos(nanoTimeProvider())
+                val bpm = _uiState.value.midiLearning.missionBpm
+                val beat = ((nowAudioNs - missionStartAudioNs) / 60_000_000_000.0) * bpm.coerceAtLeast(30)
+                val wholeBeat = floor(beat).toInt()
+                var beatInBar = _uiState.value.midiLearning.currentBeatInBar
+                if (wholeBeat > lastMissionWholeBeat) {
+                    lastMissionWholeBeat = wholeBeat
+                    beatInBar = ((wholeBeat % 4) + 4) % 4
+                }
+
+                val aheadBeats = (AUDIO_SCHEDULE_HORIZON_MS * bpm) / 60_000.0
+                val horizonBeat = floor(beat + aheadBeats).toInt()
+                while (nextMissionMetronomeBeat <= horizonBeat) {
+                    val bIdx = nextMissionMetronomeBeat++
+                    if (_uiState.value.midiLearning.isMetronomeEnabled) {
+                        val targetNs = missionStartAudioNs + (bIdx * 60_000_000_000.0 / bpm).toLong()
+                        val accent = (bIdx % 4) == 0
+                        if (targetNs <= nowAudioNs) {
+                            soundEngine.playMetronome(accent)
+                        } else {
+                            soundEngine.scheduleMetronomeAtAudioTimeNs(targetNs, accent)
+                        }
+                    }
+                }
+
+                val nowTimeMs = (nowAudioNs - missionStartAudioNs) / 1_000_000.0
+                _uiState.update { current ->
+                    val checked = missionJudge.checkExpiredChord(nowTimeMs, current.midiLearning.evaluation)
+                    current.copy(
+                        midiLearning = current.midiLearning.copy(
+                            currentBeatInBar = beatInBar,
+                            evaluation = checked
+                        )
+                    )
+                }
+
+                delay(12L)
+            }
+        }
+    }
+
+    fun stopMission() {
+        missionJob?.cancel()
+        missionJob = null
+        soundEngine.clearScheduledAudio()
+        clearAllHardwareLeds()
+        val idle = missionJudge.stopMission()
+        _uiState.update { current ->
+            current.copy(
+                midiLearning = current.midiLearning.copy(
+                    currentBeatInBar = 0,
+                    evaluation = idle
+                )
+            )
+        }
+    }
+
+    fun selectMidiPreset(preset: MidiMapPreset) {
+        clearAllHardwareLeds()
+        padNoteMap = DrumPadCatalog.defaultNoteMap(preset).toMutableMap()
+        _uiState.update {
+            it.copy(
+                selectedPreset = preset,
+                learningPadIndex = null,
+                padStates = buildPadStates(it.fallingNotes)
+            )
+        }
+    }
+
+    fun startMidiLearn(padIndex: Int?) {
+        _uiState.update { current ->
+            val next = if (current.learningPadIndex == padIndex) null else padIndex
+            current.copy(learningPadIndex = next)
+        }
+    }
+
+    fun refreshMidiDevices() {
+        midiInput.refreshDevices()
+    }
+
+    fun onPadPressed(
+        padIndex: Int,
+        velocity: Int = 115,
+        eventTimestampNanos: Long = nanoTimeProvider()
+    ) {
+        if (padIndex !in 0..15) return
+        val intensity = (velocity / 127f).coerceIn(0.25f, 1.0f)
+        highlightPad(padIndex, intensity)
+
+        val nowNs = nanoTimeProvider()
+        val safeTimestampNs = if (abs(nowNs - eventTimestampNanos) <= 500_000_000L) {
+            eventTimestampNanos
+        } else {
+            nowNs
+        }
+        val hitAudioNs = soundEngine.currentAudioTimeNanos(safeTimestampNs)
+
+        if (_uiState.value.appMode == AppPracticeMode.MIDI_LEARNING) {
+            soundEngine.playPad(padIndex, velocity)
+            val learnState = _uiState.value.midiLearning
+            if (learnState.activeSubTab == MidiLearnSubTab.MISSIONS && learnState.evaluation.isRunning) {
+                val bpm = learnState.missionBpm
+                val hitTimeMs = (hitAudioNs - missionStartAudioNs) / 1_000_000.0
+                val hitBeat = ((hitAudioNs - missionStartAudioNs) / 60_000_000_000.0) * bpm.coerceAtLeast(30)
+                val nextEval = missionJudge.registerPadHit(
+                    padIndex = padIndex,
+                    hitTimeMs = hitTimeMs,
+                    hitBeat = hitBeat,
+                    bpm = bpm,
+                    prevState = learnState.evaluation
+                )
+                if (nextEval.isRunning) {
+                    syncHardwareTimelineLeds(nextEval.nextExpectedPads)
+                } else {
+                    clearAllHardwareLeds()
+                    if (nextEval.isCompleted) {
+                        missionJob?.cancel()
+                        missionJob = null
+                        soundEngine.clearScheduledAudio()
+                    }
+                }
+                _uiState.update { current ->
+                    val completedIds = if (nextEval.isCompleted) {
+                        current.midiLearning.completedMissionIds + current.midiLearning.selectedMission.id
+                    } else {
+                        current.midiLearning.completedMissionIds
+                    }
+                    current.copy(
+                        midiLearning = current.midiLearning.copy(
+                            lastPadIndex = padIndex,
+                            completedMissionIds = completedIds,
+                            evaluation = nextEval
+                        )
+                    )
+                }
+            } else {
+                _uiState.update { current ->
+                    current.copy(midiLearning = current.midiLearning.copy(lastPadIndex = padIndex))
+                }
+            }
+            return
+        }
+
+        if (_uiState.value.isCustomChartMode) {
+            val hitTimeMs = (hitAudioNs - chartZeroAudioNs) / 1_000_000.0
+            val feedback = if (_uiState.value.isPlaying) {
+                judgeEngine.registerHitMs(padIndex = padIndex, currentTimeMs = hitTimeMs)
+            } else null
+
+            val soundToPlay = feedback?.soundName
+                ?: judgeEngine.resolveSoundForPad(padIndex, hitTimeMs)
+            playNoteOrFallback(padIndex, soundToPlay, velocity)
+
+            if (feedback != null) {
+                turnOffPadLedAfterJudgment(padIndex)
+                _uiState.update { current ->
+                    current.copy(
+                        lastJudgment = feedback,
+                        stats = judgeEngine.stats,
+                        fallingNotes = judgeEngine.visibleFallingNotesMs(hitTimeMs)
+                    )
+                }
+            }
+        } else {
+            soundEngine.playPad(padIndex, velocity)
+
+            if (_uiState.value.isPlaying) {
+                val bpm = _uiState.value.bpm
+                val hitBeat = computeBeatAtAudioNs(hitAudioNs, bpm)
+                val feedback = judgeEngine.registerHit(
+                    padIndex = padIndex,
+                    currentBeat = hitBeat,
+                    bpm = bpm
+                )
+                if (feedback != null) {
+                    turnOffPadLedAfterJudgment(padIndex)
+                    _uiState.update { current ->
+                        current.copy(
+                            lastJudgment = feedback,
+                            stats = judgeEngine.stats,
+                            fallingNotes = judgeEngine.visibleFallingNotes(hitBeat, bpm)
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun playNoteOrFallback(padIndex: Int, soundName: String?, velocity: Int) {
+        val playedCustom = if (!soundName.isNullOrBlank()) {
+            soundEngine.playCustomSound(soundName, velocity)
+        } else {
+            false
+        }
+        if (!playedCustom) {
+            soundEngine.playPad(padIndex, velocity)
+        }
+    }
+
+    private fun handleMidiEvent(event: MidiNoteEvent) {
+        if (!event.isNoteOn) return
+
+        val learningIndex = _uiState.value.learningPadIndex
+        if (learningIndex != null) {
+            padNoteMap[learningIndex] = event.note
+            _uiState.update {
+                it.copy(
+                    learningPadIndex = null,
+                    padStates = buildPadStates(it.fallingNotes)
+                )
+            }
+            onPadPressed(learningIndex, event.velocity, event.timestampNanos)
+            return
+        }
+
+        val matchingPads = padNoteMap.entries
+            .filter { it.value == event.note }
+            .map { it.key }
+
+        if (_uiState.value.appMode == AppPracticeMode.MIDI_LEARNING) {
+            val mappedPad = matchingPads.firstOrNull()
+            _uiState.update { current ->
+                current.copy(
+                    midiLearning = current.midiLearning.copy(
+                        lastNoteEvent = event,
+                        lastPadIndex = mappedPad
+                    )
+                )
+            }
+        }
+
+        matchingPads.forEach { padIndex ->
+            onPadPressed(padIndex, event.velocity, event.timestampNanos)
+        }
+    }
+
+    private fun highlightPad(padIndex: Int, intensity: Float) {
+        activePadHighlights[padIndex] = intensity
+        _uiState.update { current ->
+            current.copy(padStates = buildPadStates(current.fallingNotes))
+        }
+        padDecayJobs[padIndex]?.cancel()
+        padDecayJobs[padIndex] = viewModelScope.launch {
+            delay(140L)
+            activePadHighlights.remove(padIndex)
+            _uiState.update { current ->
+                current.copy(padStates = buildPadStates(current.fallingNotes))
+            }
+        }
+    }
+
+    private fun buildPadStates(visibleNotes: List<ActiveFallingNote>): Map<Int, PadVisualState> {
+        val goodWindow = judgeEngine.goodWindowMs
+        val cuePads = visibleNotes
+            .filter { it.timeUntilHitMs in -goodWindow..HARDWARE_LED_LEAD_MS }
+            .map { it.padIndex }
+            .toSet()
+
+        return DrumPadCatalog.pads.associate { pad ->
+            val intensity = activePadHighlights[pad.index]
+            pad.index to PadVisualState(
+                isLit = intensity != null,
+                intensity = intensity ?: 0f,
+                isUpcomingCue = pad.index in cuePads,
+                assignedMidiNote = padNoteMap[pad.index] ?: pad.defaultMidiNote
+            )
+        }
+    }
+
+    override fun onCleared() {
+        playbackJob?.cancel()
+        missionJob?.cancel()
+        padDecayJobs.values.forEach { it.cancel() }
+        padDecayJobs.clear()
+        clearAllHardwareLeds()
+        midiInput.stop()
+        soundEngine.release()
+        super.onCleared()
+    }
+
+    class Factory(
+        private val midiInput: MidiInputSource,
+        private val soundEngine: SoundEngine,
+        private val chartRepository: SafChartRepository
+    ) : ViewModelProvider.Factory {
+        @Suppress("UNCHECKED_CAST")
+        override fun <T : ViewModel> create(modelClass: Class<T>): T {
+            return TrainerViewModel(
+                midiInput = midiInput,
+                soundEngine = soundEngine,
+                chartRepository = chartRepository
+            ) as T
+        }
+    }
+
+    companion object {
+        const val HARDWARE_LED_LEAD_MS = 400.0
+        const val BASE_LOOKAHEAD_MS = 1750.0
+        const val MIN_NOTE_SPEED = 0.5f
+        const val MAX_NOTE_SPEED = 2.5f
+        private const val CUSTOM_COUNT_IN_MS = 1800L
+        private const val AUDIO_SCHEDULE_HORIZON_MS = 140.0
+        private const val POST_JUDGMENT_BLINK_NS = 35_000_000L
+    }
+}
