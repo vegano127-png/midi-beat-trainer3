@@ -43,65 +43,109 @@ object InstrumentSynthGenerator {
     }
 
     private fun synthPiano(freqHz: Double, sampleRate: Int): FloatArray {
-        val durationMs = 780
+        val durationMs = 760
         val count = sampleRate * durationMs / 1000
         val pcm = FloatArray(count)
+        val nyquistLimit = sampleRate * 0.42
+        val attackSamples = (sampleRate * 0.005).toInt().coerceAtLeast(1)
+        val releaseSamples = (sampleRate * 0.075).toInt().coerceAtLeast(1)
+        val releaseStart = (count - releaseSamples).coerceAtLeast(attackSamples)
+
+        // Slight brightness rolloff on higher keys just like real acoustic piano strings
+        val brightScale = (660.0 / freqHz).coerceIn(0.45, 1.15)
         for (i in 0 until count) {
             val t = i.toDouble() / sampleRate
-            val attack = 1.0 - exp(-t * 280.0)
-            val tailDecay = if (t > 0.62) exp(-(t - 0.62) * 28.0) else 1.0
-            val fundamental = sin(2.0 * PI * freqHz * t) * exp(-t * 3.8) * 0.62
-            val h2 = sin(2.0 * PI * freqHz * 2.0 * t) * exp(-t * 6.5) * 0.28
-            val h3 = sin(2.0 * PI * freqHz * 3.0 * t) * exp(-t * 9.5) * 0.14
-            val h4 = sin(2.0 * PI * freqHz * 4.0 * t) * exp(-t * 14.0) * 0.06
-            val hammer = sin(2.0 * PI * (freqHz * 5.2) * t) * exp(-t * 85.0) * 0.08
-            val sample = (fundamental + h2 + h3 + h4 + hammer) * attack * tailDecay * 0.78
-            pcm[i] = sample.coerceIn(-1.0, 1.0).toFloat()
+            val env = raisedCosineWindow(i, count, attackSamples, releaseStart, releaseSamples)
+            var sum = sin(2.0 * PI * freqHz * t) * exp(-t * 3.6) * 0.64
+            if (freqHz * 2.0 < nyquistLimit) {
+                sum += sin(2.0 * PI * freqHz * 2.0 * t) * exp(-t * 6.0) * (0.24 * brightScale)
+            }
+            if (freqHz * 3.0 < nyquistLimit) {
+                sum += sin(2.0 * PI * freqHz * 3.0 * t) * exp(-t * 9.5) * (0.10 * brightScale)
+            }
+            if (freqHz * 4.0 < nyquistLimit) {
+                sum += sin(2.0 * PI * freqHz * 4.0 * t) * exp(-t * 15.0) * (0.04 * brightScale)
+            }
+            // Gentle felt-hammer warmth on onset (strictly harmonic 2nd/3rd partial, no inharmonic ring)
+            val felt = if (freqHz * 2.0 < nyquistLimit) {
+                sin(2.0 * PI * freqHz * 2.0 * t) * exp(-t * 55.0) * 0.08
+            } else 0.0
+
+            val sample = (sum + felt) * env * 0.44
+            pcm[i] = sample.coerceIn(-0.95, 0.95).toFloat()
         }
         return pcm
     }
 
     private fun synthCello(freqHz: Double, sampleRate: Int): FloatArray {
-        val durationMs = 880
+        val durationMs = 820
         val count = sampleRate * durationMs / 1000
         val pcm = FloatArray(count)
+        val nyquistLimit = sampleRate * 0.40
+        val attackSamples = (sampleRate * 0.024).toInt().coerceAtLeast(1)
+        val releaseSamples = (sampleRate * 0.090).toInt().coerceAtLeast(1)
+        val releaseStart = (count - releaseSamples).coerceAtLeast(attackSamples)
+
         var phase = 0.0
         for (i in 0 until count) {
             val t = i.toDouble() / sampleRate
-            val bowAttack = 1.0 - exp(-t * 24.0)
-            val bowRelease = if (t > 0.68) exp(-(t - 0.68) * 14.0) else 1.0
-            // Subtle warm string vibrato after bow settles
-            val vibrato = 1.0 + 0.004 * sin(2.0 * PI * 5.2 * t) * (1.0 - exp(-t * 4.0))
+            val env = raisedCosineWindow(i, count, attackSamples, releaseStart, releaseSamples) *
+                exp(-t * 1.45)
+            // Warm bowed string vibrato engaging smoothly after bow catches string
+            val vibrato = 1.0 + 0.0032 * sin(2.0 * PI * 4.8 * t) * (1.0 - exp(-t * 4.5))
             phase += 2.0 * PI * (freqHz * vibrato) / sampleRate
 
-            // Warm bowed-string harmonic spectrum (odd + even harmonics rolled off smoothly)
-            val body = sin(phase) * 0.54 +
-                sin(phase * 2.0) * 0.28 +
-                sin(phase * 3.0) * 0.16 +
-                sin(phase * 4.0) * 0.08 +
-                sin(phase * 5.0) * 0.04
-            val sample = body * bowAttack * bowRelease * 0.72
-            pcm[i] = sample.coerceIn(-1.0, 1.0).toFloat()
+            // Warm formant-rolled sawtooth/bowed spectrum (distinct string resonance vs piano)
+            var body = sin(phase) * 0.48
+            if (freqHz * 2.0 < nyquistLimit) body += sin(phase * 2.0) * 0.30
+            if (freqHz * 3.0 < nyquistLimit) body += sin(phase * 3.0) * 0.16
+            if (freqHz * 4.0 < nyquistLimit) body += sin(phase * 4.0) * 0.07
+            if (freqHz * 5.0 < nyquistLimit) body += sin(phase * 5.0) * 0.03
+
+            val sample = body * env * 0.38
+            pcm[i] = sample.coerceIn(-0.95, 0.95).toFloat()
         }
         return pcm
     }
 
     private fun synthHipHopBass(freqHz: Double, sampleRate: Int): FloatArray {
-        val durationMs = 560
+        val durationMs = 440
         val count = sampleRate * durationMs / 1000
         val pcm = FloatArray(count)
+        val attackSamples = (sampleRate * 0.004).toInt().coerceAtLeast(1)
+        val releaseSamples = (sampleRate * 0.065).toInt().coerceAtLeast(1)
+        val releaseStart = (count - releaseSamples).coerceAtLeast(attackSamples)
+
         var phase = 0.0
         for (i in 0 until count) {
             val t = i.toDouble() / sampleRate
-            val freq = freqHz + (freqHz * 0.9) * exp(-t * 48.0)
+            val freq = freqHz + (freqHz * 0.65) * exp(-t * 58.0)
             phase += 2.0 * PI * freq / sampleRate
-            val attack = 1.0 - exp(-t * 240.0)
-            val env = exp(-t * 4.6) * (if (t > 0.45) exp(-(t - 0.45) * 24.0) else 1.0)
-            val sub = sin(phase) * 0.76
-            val warmth = sin(phase * 2.0) * exp(-t * 8.0) * 0.24
-            val sample = (sub + warmth) * attack * env * 0.88
-            pcm[i] = sample.coerceIn(-1.0, 1.0).toFloat()
+            val env = raisedCosineWindow(i, count, attackSamples, releaseStart, releaseSamples) *
+                exp(-t * 4.2)
+            val sub = sin(phase) * 0.78
+            val punch = sin(phase * 2.0) * exp(-t * 9.5) * 0.22
+            val sample = (sub + punch) * env * 0.50
+            pcm[i] = sample.coerceIn(-0.95, 0.95).toFloat()
         }
         return pcm
+    }
+
+    private fun raisedCosineWindow(
+        index: Int,
+        totalCount: Int,
+        attackSamples: Int,
+        releaseStart: Int,
+        releaseSamples: Int
+    ): Double {
+        val attackGain = if (index < attackSamples) {
+            0.5 - 0.5 * kotlin.math.cos(PI * index / attackSamples)
+        } else 1.0
+        val releaseGain = if (index >= releaseStart) {
+            val relPos = (index - releaseStart).toDouble() / releaseSamples.coerceAtLeast(1)
+            (0.5 + 0.5 * kotlin.math.cos(PI * relPos.coerceIn(0.0, 1.0)))
+        } else 1.0
+        val endZero = if (index >= totalCount - 1) 0.0 else 1.0
+        return attackGain * releaseGain * endZero
     }
 }

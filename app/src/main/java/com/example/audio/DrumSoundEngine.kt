@@ -49,6 +49,7 @@ interface SoundEngine {
     fun playMetronome(accent: Boolean)
     fun scheduleMetronomeAtAudioTimeNs(targetAudioTimeNs: Long, accent: Boolean)
     fun scheduleCustomSoundAtAudioTimeNs(soundName: String, padIndex: Int, targetAudioTimeNs: Long, velocity: Int)
+    fun scheduleBgmSoundAtAudioTimeNs(soundName: String, targetAudioTimeNs: Long, velocity: Int = 100) {}
     fun clearScheduledAudio()
     suspend fun loadCustomSamples(stagedFiles: Map<String, File>)
     fun clearCustomSamples()
@@ -253,6 +254,11 @@ class AudioTrackDrumEngine(
             val ts = AudioTimestamp()
             var lpStateL = 0f
             var lpStateR = 0f
+            var dcPrevInL = 0f
+            var dcPrevOutL = 0f
+            var dcPrevInR = 0f
+            var dcPrevOutR = 0f
+            var limiterEnv = 0f
 
             var totalFramesWritten = 0L
             var loopCount = 0L
@@ -337,17 +343,37 @@ class AudioTrackDrumEngine(
                     }
                 }
 
-                // Real-time CC low-pass filter (brightness) + master volume + soft-clip
+                // Real-time CC low-pass filter (brightness) + DC blocker + smooth peak limiter
                 val brightness = dspFilterBrightness.coerceIn(0f, 1f)
                 val filterAlpha = 0.04f + (brightness * brightness) * 0.96f
-                val masterGain = dspMasterVolume.coerceIn(0f, 1.35f)
+                val masterGain = dspMasterVolume.coerceIn(0f, 1.15f)
                 for (f in 0 until burstFrames) {
                     val idxL = f * 2
                     val idxR = idxL + 1
                     lpStateL += filterAlpha * (mixFloat[idxL] - lpStateL)
                     lpStateR += filterAlpha * (mixFloat[idxR] - lpStateR)
-                    val outL = softClip(lpStateL * masterGain)
-                    val outR = softClip(lpStateR * masterGain)
+
+                    // 1st-order DC-blocking filter (R = 0.996 -> ~28 Hz cutoff @ 48 kHz)
+                    val cleanL = (lpStateL - dcPrevInL) + 0.996f * dcPrevOutL
+                    dcPrevInL = lpStateL
+                    dcPrevOutL = cleanL
+                    val cleanR = (lpStateR - dcPrevInR) + 0.996f * dcPrevOutR
+                    dcPrevInR = lpStateR
+                    dcPrevOutR = cleanR
+
+                    val scaledL = cleanL * masterGain
+                    val scaledR = cleanR * masterGain
+                    val peak = maxOf(kotlin.math.abs(scaledL), kotlin.math.abs(scaledR))
+                    limiterEnv = if (peak > limiterEnv) {
+                        limiterEnv + 0.28f * (peak - limiterEnv)
+                    } else {
+                        limiterEnv + 0.004f * (peak - limiterEnv)
+                    }
+                    val ceiling = 0.86f
+                    val compGain = if (limiterEnv > ceiling) ceiling / limiterEnv else 1.0f
+
+                    val outL = softClip(scaledL * compGain)
+                    val outR = softClip(scaledR * compGain)
                     outShort[idxL] = (outL * Short.MAX_VALUE).toInt().toShort()
                     outShort[idxR] = (outR * Short.MAX_VALUE).toInt().toShort()
                 }
@@ -475,12 +501,8 @@ class AudioTrackDrumEngine(
     }
 
     private fun softClip(x: Float): Float {
-        return when {
-            x >= 1.25f -> 1.0f
-            x <= -1.25f -> -1.0f
-            x > 0.8f || x < -0.8f -> (x - 0.16f * x * x * x).coerceIn(-1.0f, 1.0f)
-            else -> x
-        }
+        if (x in -0.90f..0.90f) return x
+        return kotlin.math.tanh(x.toDouble()).toFloat().coerceIn(-0.98f, 0.98f)
     }
 
     override fun currentAudioTimeNanos(systemNanoTime: Long): Long {
@@ -554,7 +576,7 @@ class AudioTrackDrumEngine(
     }
 
     override fun setMasterVolume(normalized: Float) {
-        dspMasterVolume = (normalized.coerceIn(0f, 1f) * 1.25f)
+        dspMasterVolume = (normalized.coerceIn(0f, 1f) * 0.96f)
     }
 
     override fun setDrumPitchRatio(pitchRatio: Float) {
@@ -606,6 +628,17 @@ class AudioTrackDrumEngine(
         val targetFrame = audioTimeNsToFrame(targetAudioTimeNs)
         val isMelodic = soundName.startsWith("piano_") || soundName.startsWith("cello_") || soundName.startsWith("bass_")
         scheduledIncoming.add(PendingTrigger(sample = sample, gain = gain, targetFrame = targetFrame, applyPitchDsp = !isMelodic))
+    }
+
+    override fun scheduleBgmSoundAtAudioTimeNs(
+        soundName: String,
+        targetAudioTimeNs: Long,
+        velocity: Int
+    ) {
+        val sample = resolveCustomSample(soundName) ?: return
+        val gain = (velocity / 127f).coerceIn(0.25f, 1.0f)
+        val targetFrame = audioTimeNsToFrame(targetAudioTimeNs)
+        scheduledIncoming.add(PendingTrigger(sample = sample, gain = gain, targetFrame = targetFrame, applyPitchDsp = false))
     }
 
     override fun clearScheduledAudio() {

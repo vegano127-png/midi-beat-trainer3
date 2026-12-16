@@ -21,6 +21,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -30,9 +31,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
+import kotlin.math.roundToInt
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -67,8 +71,13 @@ fun TrainerSettingsSheet(
     lookaheadMs: Int,
     judgmentWindows: JudgmentWindows,
     audioClockStatus: AudioClockStatus,
+    isBgaEnabled: Boolean,
+    bgaBrightness: Float,
     onSetNoteSpeed: (Float) -> Unit,
     onAdjustNoteSpeed: (Float) -> Unit,
+    onSetBgaEnabled: (Boolean) -> Unit,
+    onSetBgaBrightness: (Float) -> Unit,
+    onAdjustBgaBrightness: (Float) -> Unit,
     onApplyJudgmentPreset: (JudgmentPreset) -> Unit,
     onAdjustPerfectWindow: (Int) -> Unit,
     onAdjustGoodWindow: (Int) -> Unit,
@@ -250,7 +259,136 @@ fun TrainerSettingsSheet(
                 }
             }
 
-            // Section 2: Judgment Windows (Perfect / Good / Miss)
+            // Section 2: BGA Background & Note Visibility
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(StudioObsidian)
+                    .border(1.dp, StudioBorder, RoundedCornerShape(12.dp))
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Movie,
+                        contentDescription = null,
+                        tint = LedCyan,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = stringResource(R.string.settings_bga_visibility_header),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = LedCyan
+                    )
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(StudioElevated)
+                        .border(1.dp, StudioBorder, RoundedCornerShape(10.dp))
+                        .clickable { onSetBgaEnabled(!isBgaEnabled) }
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                        .testTag("bga_enabled_toggle"),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.settings_bga_toggle_title),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = TextPrimary
+                        )
+                        Text(
+                            text = stringResource(R.string.settings_bga_toggle_desc),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextSecondary
+                        )
+                    }
+                    Switch(
+                        checked = isBgaEnabled,
+                        onCheckedChange = onSetBgaEnabled,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = StudioObsidian,
+                            checkedTrackColor = LedCyan
+                        )
+                    )
+                }
+
+                val overlayPercent = ((0.85f - bgaBrightness.coerceIn(0f, 1f) * 0.70f) * 100f).roundToInt()
+                val brightnessPercent = (bgaBrightness.coerceIn(0f, 1f) * 100f).roundToInt()
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = stringResource(R.string.settings_bga_brightness_label),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextSecondary
+                    )
+                    Text(
+                        text = "밝기 ${brightnessPercent}% (암막 ${overlayPercent}%)",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = if (isBgaEnabled) LedCyan else TextMuted,
+                        modifier = Modifier.testTag("bga_brightness_value_text")
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    IconButton(
+                        onClick = { onAdjustBgaBrightness(-0.1f) },
+                        enabled = isBgaEnabled,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(StudioElevated)
+                            .testTag("bga_brightness_decrease_button")
+                    ) {
+                        Icon(Icons.Filled.Remove, contentDescription = "BGA 밝기 낮추기", tint = TextPrimary)
+                    }
+
+                    Slider(
+                        value = bgaBrightness,
+                        onValueChange = onSetBgaBrightness,
+                        valueRange = 0f..1f,
+                        enabled = isBgaEnabled,
+                        colors = SliderDefaults.colors(
+                            thumbColor = LedCyan,
+                            activeTrackColor = LedCyan,
+                            inactiveTrackColor = StudioElevated
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("bga_brightness_slider")
+                    )
+
+                    IconButton(
+                        onClick = { onAdjustBgaBrightness(0.1f) },
+                        enabled = isBgaEnabled,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(StudioElevated)
+                            .testTag("bga_brightness_increase_button")
+                    ) {
+                        Icon(Icons.Filled.Add, contentDescription = "BGA 밝기 높이기", tint = TextPrimary)
+                    }
+                }
+            }
+
+            // Section 3: Judgment Windows (Perfect / Good / Miss)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()

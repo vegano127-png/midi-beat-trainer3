@@ -52,6 +52,7 @@ fun TrainerScreen(
     var showMidiSheet by remember { mutableStateOf(false) }
     var showChartSheet by remember { mutableStateOf(false) }
     var showTimingSettingsSheet by remember { mutableStateOf(false) }
+    var pendingAutoLoadChart by remember { mutableStateOf(true) }
 
     BackHandler(enabled = uiState.appMode != AppPracticeMode.DRUM_PRACTICE) {
         viewModel.setAppMode(AppPracticeMode.DRUM_PRACTICE)
@@ -61,7 +62,7 @@ fun TrainerScreen(
         contract = ActivityResultContracts.OpenDocumentTree()
     ) { uri ->
         if (uri != null) {
-            viewModel.onChartFolderSelected(uri)
+            viewModel.onChartFolderSelected(uri, autoLoadChart = pendingAutoLoadChart)
         }
     }
 
@@ -166,6 +167,11 @@ fun TrainerScreen(
                                 chartDurationMs = uiState.chartDurationMs,
                                 fallingNotes = uiState.fallingNotes,
                                 lastJudgment = uiState.lastJudgment,
+                                hasBgmNotes = uiState.customChart?.bgmNotes?.isNotEmpty() == true,
+                                isBgaEnabled = uiState.isBgaEnabled,
+                                bgaBrightness = uiState.bgaBrightness,
+                                activeBgaImages = uiState.activeBgaImages,
+                                activeBgaVideoPath = uiState.activeBgaVideoPath,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .weight(1f)
@@ -227,6 +233,11 @@ fun TrainerScreen(
                                             chartDurationMs = uiState.chartDurationMs,
                                             fallingNotes = uiState.fallingNotes,
                                             lastJudgment = uiState.lastJudgment,
+                                            hasBgmNotes = uiState.customChart?.bgmNotes?.isNotEmpty() == true,
+                                            isBgaEnabled = uiState.isBgaEnabled,
+                                            bgaBrightness = uiState.bgaBrightness,
+                                            activeBgaImages = uiState.activeBgaImages,
+                                            activeBgaVideoPath = uiState.activeBgaVideoPath,
                                             modifier = Modifier
                                                 .weight(1f)
                                                 .padding(bottom = 6.dp)
@@ -297,6 +308,11 @@ fun TrainerScreen(
                                             chartDurationMs = uiState.chartDurationMs,
                                             fallingNotes = uiState.fallingNotes,
                                             lastJudgment = uiState.lastJudgment,
+                                            hasBgmNotes = uiState.customChart?.bgmNotes?.isNotEmpty() == true,
+                                            isBgaEnabled = uiState.isBgaEnabled,
+                                            bgaBrightness = uiState.bgaBrightness,
+                                            activeBgaImages = uiState.activeBgaImages,
+                                            activeBgaVideoPath = uiState.activeBgaVideoPath,
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .weight(0.60f)
@@ -356,15 +372,30 @@ fun TrainerScreen(
             isCustomChartMode = uiState.isCustomChartMode,
             customChart = uiState.customChart,
             customFolderName = uiState.customFolderName,
+            savedChartFolderUri = uiState.savedChartFolderUri,
+            scannedCharts = uiState.scannedCharts,
+            selectedScannedChartUri = uiState.selectedScannedChartUri,
+            isScanningFolder = uiState.isScanningFolder,
+            folderScanMessage = uiState.folderScanMessage,
             customAudioStatus = uiState.customAudioStatus,
             customChartError = uiState.customChartError,
             chartImportFeedback = uiState.chartImportFeedback,
             isAutoPlayEnabled = uiState.isAutoPlayEnabled,
-            onPickChartFolder = { folderPickerLauncher.launch(null) },
+            onSetOrChangeSongFolder = {
+                pendingAutoLoadChart = true
+                folderPickerLauncher.launch(null)
+            },
+            onRescanSongFolder = viewModel::rescanSavedFolder,
+            onSelectScannedChart = { entry ->
+                viewModel.selectScannedChart(entry, autoStartPlayback = true)
+            },
             onPickChartFile = {
                 jsonFilePickerLauncher.launch(arrayOf("*/*"))
             },
-            onPickAudioFolder = { folderPickerLauncher.launch(null) },
+            onPickAudioFolder = {
+                pendingAutoLoadChart = false
+                folderPickerLauncher.launch(null)
+            },
             onToggleAutoPlay = viewModel::toggleAutoPlay,
             onSwitchToBuiltIn = viewModel::clearCustomChartMode,
             onDismiss = { showChartSheet = false }
@@ -377,8 +408,13 @@ fun TrainerScreen(
             lookaheadMs = uiState.lookaheadMs,
             judgmentWindows = uiState.judgmentWindows,
             audioClockStatus = uiState.audioClockStatus,
+            isBgaEnabled = uiState.isBgaEnabled,
+            bgaBrightness = uiState.bgaBrightness,
             onSetNoteSpeed = viewModel::setNoteSpeed,
             onAdjustNoteSpeed = viewModel::adjustNoteSpeed,
+            onSetBgaEnabled = viewModel::setBgaEnabled,
+            onSetBgaBrightness = viewModel::setBgaBrightness,
+            onAdjustBgaBrightness = viewModel::adjustBgaBrightness,
             onApplyJudgmentPreset = viewModel::applyJudgmentPreset,
             onAdjustPerfectWindow = viewModel::adjustPerfectWindow,
             onAdjustGoodWindow = viewModel::adjustGoodWindow,

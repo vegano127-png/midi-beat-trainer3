@@ -10,11 +10,14 @@ import com.example.midi.MidiNoteEvent
 import com.example.midi.MidiStatus
 import com.example.midi.PadLedColor
 import com.example.rhythm.AppPracticeMode
+import com.example.rhythm.ChartLibraryStorage
 import com.example.rhythm.ChartNoteEntry
 import com.example.rhythm.CustomChart
 import com.example.rhythm.JudgmentPreset
 import com.example.rhythm.JudgmentType
 import com.example.rhythm.PlayDisplayMode
+import com.example.rhythm.ScannedChartEntry
+import com.example.rhythm.ScannedLibraryData
 import com.example.songs.BuiltInPracticeSongs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -59,6 +62,7 @@ class TrainerViewModelTest {
         override val audioClockStatus = MutableStateFlow(AudioClockStatus())
         val playedPads = mutableListOf<Pair<Int, Int>>()
         val playedCustomSounds = mutableListOf<Pair<String, Int>>()
+        val scheduledBgmSounds = mutableListOf<Triple<String, Long, Int>>()
         val scheduledMetronomeNs = mutableListOf<Pair<Long, Boolean>>()
         var metronomeClicks = 0
         var lastMasterVolume = 1f
@@ -95,6 +99,14 @@ class TrainerViewModelTest {
             velocity: Int
         ) {
             playedCustomSounds.add(soundName to velocity)
+        }
+
+        override fun scheduleBgmSoundAtAudioTimeNs(
+            soundName: String,
+            targetAudioTimeNs: Long,
+            velocity: Int
+        ) {
+            scheduledBgmSounds.add(Triple(soundName, targetAudioTimeNs, velocity))
         }
 
         override fun clearScheduledAudio() {}
@@ -359,5 +371,55 @@ class TrainerViewModelTest {
         vm.setAppMode(AppPracticeMode.DRUM_PRACTICE)
         assertEquals(AppPracticeMode.DRUM_PRACTICE, vm.uiState.value.appMode)
         assertEquals("User Rock Beat", vm.uiState.value.customChart?.name)
+    }
+
+    @Test
+    fun `bga settings toggle brightness and saved chart library restores cleanly on init`() = runTest(testDispatcher) {
+        val fakeStorage = object : ChartLibraryStorage {
+            private var stored = ScannedLibraryData(
+                folderUriString = "content://com.android.externalstorage.documents/tree/primary%3ABMS",
+                folderName = "MySongs",
+                charts = listOf(
+                    ScannedChartEntry(
+                        chartUriString = "content://song1.dtx",
+                        folderPath = "song1",
+                        folderName = "Song1",
+                        fileName = "master.dtx",
+                        title = "Neon DTX",
+                        bpm = 148.0,
+                        formatLabel = "DTX",
+                        difficultyLabel = "고급",
+                        noteCount = 420,
+                        bgmCount = 1,
+                        bgaCount = 2
+                    )
+                )
+            )
+            override fun load() = stored
+            override fun save(data: ScannedLibraryData) { stored = data }
+            override fun clear() { stored = ScannedLibraryData() }
+        }
+
+        val vm = TrainerViewModel(
+            midiInput = FakeMidiSource(),
+            soundEngine = FakeSoundEngine(),
+            chartLibraryStorage = fakeStorage
+        )
+
+        assertEquals("MySongs", vm.uiState.value.customFolderName)
+        assertEquals(1, vm.uiState.value.scannedCharts.size)
+        assertEquals("Neon DTX", vm.uiState.value.scannedCharts[0].title)
+        assertEquals("DTX", vm.uiState.value.scannedCharts[0].formatLabel)
+        assertEquals("고급", vm.uiState.value.scannedCharts[0].difficultyLabel)
+        assertEquals("총 1곡을 불러왔습니다", vm.uiState.value.folderScanMessage)
+
+        assertTrue(vm.uiState.value.isBgaEnabled)
+        vm.setBgaEnabled(false)
+        assertTrue(!vm.uiState.value.isBgaEnabled)
+
+        vm.setBgaBrightness(0.8f)
+        assertEquals(0.8f, vm.uiState.value.bgaBrightness, 0.001f)
+        vm.adjustBgaBrightness(0.5f)
+        assertEquals(1.0f, vm.uiState.value.bgaBrightness, 0.001f)
     }
 }

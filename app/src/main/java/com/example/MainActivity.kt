@@ -9,6 +9,7 @@ import androidx.activity.viewModels
 import com.example.audio.AudioTrackDrumEngine
 import com.example.midi.AndroidMidiInputController
 import com.example.rhythm.SafChartRepository
+import com.example.rhythm.SharedPreferencesChartLibraryStorage
 import com.example.ui.TrainerScreen
 import com.example.ui.TrainerViewModel
 import com.example.ui.theme.FingerDrumTheme
@@ -19,7 +20,8 @@ class MainActivity : ComponentActivity() {
         TrainerViewModel.Factory(
             midiInput = AndroidMidiInputController(applicationContext),
             soundEngine = AudioTrackDrumEngine(applicationContext),
-            chartRepository = SafChartRepository(applicationContext)
+            chartRepository = SafChartRepository(applicationContext),
+            chartLibraryStorage = SharedPreferencesChartLibraryStorage(applicationContext)
         )
     }
 

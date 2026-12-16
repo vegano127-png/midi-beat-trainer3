@@ -69,13 +69,15 @@ object WavSynthGenerator {
         val count = sampleRate * 260 / 1000
         val pcm = FloatArray(count)
         var phase = 0.0
+        val tailStart = (count * 0.82).toInt()
         for (i in 0 until count) {
             val t = i.toDouble() / sampleRate
-            val freq = 46.0 + 115.0 * exp(-t * 34.0)
+            val freq = 48.0 + 110.0 * exp(-t * 38.0)
             phase += 2.0 * PI * freq / sampleRate
-            val body = sin(phase) * exp(-t * 11.5)
-            val click = sin(2.0 * PI * 1800.0 * t) * exp(-t * 180.0) * 0.28
-            pcm[i] = ((body + click) * 0.92).coerceIn(-1.0, 1.0).toFloat()
+            val fade = if (i > tailStart) ((count - i).toDouble() / (count - tailStart).coerceAtLeast(1)) else 1.0
+            val body = sin(phase) * exp(-t * 12.5)
+            val click = sin(2.0 * PI * 1500.0 * t) * exp(-t * 210.0) * 0.20
+            pcm[i] = ((body + click) * 0.72 * fade).coerceIn(-0.95, 0.95).toFloat()
         }
         return pcm
     }
@@ -84,53 +86,65 @@ object WavSynthGenerator {
         val count = sampleRate * 75 / 1000
         val pcm = FloatArray(count)
         val rng = Random(101)
+        var lp = 0.0
         for (i in 0 until count) {
             val t = i.toDouble() / sampleRate
-            val tone = sin(2.0 * PI * 430.0 * t) * exp(-t * 52.0) * 0.6 +
-                sin(2.0 * PI * 1650.0 * t) * exp(-t * 95.0) * 0.4
-            val snap = (rng.nextDouble() * 2.0 - 1.0) * exp(-t * 140.0) * 0.35
-            pcm[i] = ((tone + snap) * 0.85).coerceIn(-1.0, 1.0).toFloat()
+            val tone = sin(2.0 * PI * 430.0 * t) * exp(-t * 54.0) * 0.62 +
+                sin(2.0 * PI * 1620.0 * t) * exp(-t * 105.0) * 0.34
+            val raw = rng.nextDouble() * 2.0 - 1.0
+            lp += 0.35 * (raw - lp)
+            val snap = lp * exp(-t * 165.0) * 0.22
+            pcm[i] = ((tone + snap) * 0.62).coerceIn(-0.95, 0.95).toFloat()
         }
         return pcm
     }
 
     private fun synthSnare(sampleRate: Int): FloatArray {
-        val count = sampleRate * 195 / 1000
+        val count = sampleRate * 180 / 1000
         val pcm = FloatArray(count)
         val rng = Random(202)
         var phase = 0.0
         var prevNoise = 0.0
+        var lpNoise = 0.0
+        val tailStart = (count * 0.80).toInt()
         for (i in 0 until count) {
             val t = i.toDouble() / sampleRate
-            val freq = 135.0 + 65.0 * exp(-t * 45.0)
+            val freq = 142.0 + 62.0 * exp(-t * 48.0)
             phase += 2.0 * PI * freq / sampleRate
-            val body = sin(phase) * exp(-t * 20.0) * 0.55
+            val body = sin(phase) * exp(-t * 22.0) * 0.56
             val rawNoise = rng.nextDouble() * 2.0 - 1.0
-            val hpNoise = rawNoise - prevNoise * 0.65
+            val hpNoise = rawNoise - prevNoise * 0.68
             prevNoise = rawNoise
-            val snareWires = hpNoise * exp(-t * 18.0) * 0.55
-            pcm[i] = ((body + snareWires) * 0.88).coerceIn(-1.0, 1.0).toFloat()
+            // Smooth 1-pole LP to tame harsh broadband fizz above ~6kHz
+            lpNoise += 0.42 * (hpNoise - lpNoise)
+            val fade = if (i > tailStart) ((count - i).toDouble() / (count - tailStart).coerceAtLeast(1)) else 1.0
+            val snareWires = lpNoise * exp(-t * 24.0) * 0.32
+            pcm[i] = ((body + snareWires) * 0.68 * fade).coerceIn(-0.95, 0.95).toFloat()
         }
         return pcm
     }
 
     private fun synthClap(sampleRate: Int): FloatArray {
-        val count = sampleRate * 210 / 1000
+        val count = sampleRate * 195 / 1000
         val pcm = FloatArray(count)
         val rng = Random(303)
         var prev = 0.0
+        var lp = 0.0
+        val tailStart = (count * 0.78).toInt()
         for (i in 0 until count) {
             val t = i.toDouble() / sampleRate
             val burstEnv = when {
                 t < 0.011 -> exp(-t * 180.0)
                 t < 0.022 -> exp(-(t - 0.011) * 180.0)
                 t < 0.033 -> exp(-(t - 0.022) * 180.0)
-                else -> exp(-(t - 0.033) * 19.0) * 0.85
+                else -> exp(-(t - 0.033) * 22.0) * 0.78
             }
             val raw = rng.nextDouble() * 2.0 - 1.0
-            val bp = (raw - prev * 0.55)
+            val bp = raw - prev * 0.62
             prev = raw
-            pcm[i] = (bp * burstEnv * 0.85).coerceIn(-1.0, 1.0).toFloat()
+            lp += 0.36 * (bp - lp)
+            val fade = if (i > tailStart) ((count - i).toDouble() / (count - tailStart).coerceAtLeast(1)) else 1.0
+            pcm[i] = (lp * burstEnv * 0.56 * fade).coerceIn(-0.95, 0.95).toFloat()
         }
         return pcm
     }
@@ -140,19 +154,26 @@ object WavSynthGenerator {
         val pcm = FloatArray(count)
         val rng = Random(404 + durationMs)
         var prev = 0.0
-        val freqs = doubleArrayOf(312.0, 486.0, 718.0, 1024.0, 1490.0)
+        var lp = 0.0
+        // Band-limited inharmonic metallic partials (no raw aliasing square waves!)
+        val freqs = doubleArrayOf(3250.0, 4680.0, 6120.0, 7890.0)
+        val tailStart = (count * 0.72).toInt()
         for (i in 0 until count) {
             val t = i.toDouble() / sampleRate
-            val env = exp(-t * decayRate)
+            val env = (1.0 - exp(-t * 600.0)) * exp(-t * decayRate)
+            val fade = if (i > tailStart) ((count - i).toDouble() / (count - tailStart).coerceAtLeast(1)) else 1.0
             var metal = 0.0
             for (f in freqs) {
-                metal += if (sin(2.0 * PI * f * t) >= 0) 1.0 else -1.0
+                if (f < sampleRate * 0.42) {
+                    metal += sin(2.0 * PI * f * t)
+                }
             }
             metal /= freqs.size
             val raw = rng.nextDouble() * 2.0 - 1.0
-            val hp = raw - prev * 0.82
+            val hp = raw - prev * 0.86
             prev = raw
-            pcm[i] = ((metal * 0.25 + hp * 0.65) * env * 0.75).coerceIn(-1.0, 1.0).toFloat()
+            lp += 0.38 * (hp - lp)
+            pcm[i] = ((metal * 0.24 + lp * 0.28) * env * 0.52 * fade).coerceIn(-0.95, 0.95).toFloat()
         }
         return pcm
     }

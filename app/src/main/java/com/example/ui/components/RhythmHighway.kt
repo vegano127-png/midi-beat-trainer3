@@ -1,11 +1,17 @@
 package com.example.ui.components
 
+import android.graphics.Matrix
+import android.graphics.SurfaceTexture
+import android.media.MediaPlayer
+import android.view.Surface
+import android.view.TextureView
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
@@ -21,15 +27,25 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -37,6 +53,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
 import com.example.R
 import com.example.midi.MidiMessageParser
 import com.example.rhythm.ActiveFallingNote
@@ -53,7 +70,15 @@ import com.example.ui.theme.StudioPanel
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
+import kotlin.math.abs
 import kotlin.math.roundToInt
+
+private val HighContrastColumnColors = listOf(
+    Color(0xFFFFFFFF), // Column 0: Crisp White
+    Color(0xFF00F0FF), // Column 1: Electric Cyan
+    Color(0xFFFFE600), // Column 2: Vivid Yellow
+    Color(0xFF7BFF4F)  // Column 3: Neon Lime
+)
 
 @Composable
 fun RhythmHighway(
@@ -65,9 +90,15 @@ fun RhythmHighway(
     chartDurationMs: Long,
     fallingNotes: List<ActiveFallingNote>,
     lastJudgment: JudgmentFeedback?,
+    hasBgmNotes: Boolean = false,
+    isBgaEnabled: Boolean = true,
+    bgaBrightness: Float = 0.5f,
+    activeBgaImages: List<ImageBitmap> = emptyList(),
+    activeBgaVideoPath: String? = null,
     modifier: Modifier = Modifier
 ) {
     val hitLineFraction = 0.80f
+    val showBgaLayer = isCustomChartMode && isBgaEnabled && (activeBgaImages.isNotEmpty() || activeBgaVideoPath != null)
 
     BoxWithConstraints(
         modifier = modifier
@@ -86,13 +117,47 @@ fun RhythmHighway(
         val highwayHeightPx = constraints.maxHeight.toFloat()
         val hitLineYPx = highwayHeightPx * hitLineFraction
 
-        // Lane dividers + glowing hit-zone line
+        // BGA background layer (Video + stacked image layers 04, 07, 55..60 + adjustable dark scrim)
+        if (showBgaLayer) {
+            if (activeBgaVideoPath != null) {
+                BgaVideoBackground(
+                    videoPath = activeBgaVideoPath,
+                    isPlaying = isPlaying && !isCountIn,
+                    chartElapsedMs = chartElapsedMs,
+                    muteAudio = hasBgmNotes,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("bga_video_surface")
+                )
+            }
+
+            activeBgaImages.forEachIndexed { index, bitmap ->
+                Image(
+                    bitmap = bitmap,
+                    contentDescription = "BGA 레이어 ${index + 1}",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("bga_image_layer_$index")
+                )
+            }
+
+            val overlayAlpha = (0.85f - bgaBrightness.coerceIn(0f, 1f) * 0.70f).coerceIn(0.15f, 0.90f)
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = overlayAlpha))
+                    .testTag("bga_dark_overlay")
+            )
+        }
+
+        // Lane dividers + high-visibility glowing hit-zone line & receptors
         Canvas(modifier = Modifier.fillMaxSize()) {
             val colW = size.width / 4f
             for (c in 1..3) {
                 val x = colW * c
                 drawLine(
-                    color = StudioBorder.copy(alpha = 0.55f),
+                    color = if (showBgaLayer) Color.White.copy(alpha = 0.24f) else StudioBorder.copy(alpha = 0.55f),
                     start = Offset(x, 0f),
                     end = Offset(x, size.height),
                     strokeWidth = 1.dp.toPx()
@@ -104,33 +169,47 @@ fun RhythmHighway(
                 brush = Brush.verticalGradient(
                     colors = listOf(
                         Color.Transparent,
-                        LedCyan.copy(alpha = 0.14f),
+                        LedCyan.copy(alpha = 0.26f),
                         Color.Transparent
                     ),
-                    startY = hitY - 14.dp.toPx(),
-                    endY = hitY + 14.dp.toPx()
+                    startY = hitY - 18.dp.toPx(),
+                    endY = hitY + 18.dp.toPx()
                 ),
-                topLeft = Offset(0f, hitY - 14.dp.toPx()),
-                size = Size(size.width, 28.dp.toPx())
+                topLeft = Offset(0f, hitY - 18.dp.toPx()),
+                size = Size(size.width, 36.dp.toPx())
             )
 
+            // Thick glowing cyan bar + crisp bright white core line
             drawLine(
-                color = LedCyan.copy(alpha = 0.85f),
+                color = LedCyan,
+                start = Offset(6.dp.toPx(), hitY),
+                end = Offset(size.width - 6.dp.toPx(), hitY),
+                strokeWidth = 4.dp.toPx()
+            )
+            drawLine(
+                color = Color.White,
                 start = Offset(8.dp.toPx(), hitY),
                 end = Offset(size.width - 8.dp.toPx(), hitY),
-                strokeWidth = 2.dp.toPx()
+                strokeWidth = 1.6.dp.toPx()
             )
 
             for (c in 0..3) {
                 val receptorW = colW - 14.dp.toPx()
-                val receptorH = 12.dp.toPx()
+                val receptorH = 14.dp.toPx()
                 val left = c * colW + 7.dp.toPx()
+                val laneColor = HighContrastColumnColors[c % HighContrastColumnColors.size]
                 drawRoundRect(
-                    color = StudioBorder,
+                    color = Color(0xFF0A0E16).copy(alpha = 0.72f),
                     topLeft = Offset(left, hitY - receptorH / 2f),
                     size = Size(receptorW, receptorH),
-                    cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx()),
-                    style = Stroke(width = 1.2.dp.toPx())
+                    cornerRadius = CornerRadius(5.dp.toPx(), 5.dp.toPx())
+                )
+                drawRoundRect(
+                    color = laneColor.copy(alpha = 0.85f),
+                    topLeft = Offset(left, hitY - receptorH / 2f),
+                    size = Size(receptorW, receptorH),
+                    cornerRadius = CornerRadius(5.dp.toPx(), 5.dp.toPx()),
+                    style = Stroke(width = 1.8.dp.toPx())
                 )
             }
         }
@@ -147,7 +226,7 @@ fun RhythmHighway(
             )
         }
 
-        // Falling Note Blocks aligned directly above each of the 4 pad columns
+        // Falling Note Blocks with fixed bright contrasting colors, crisp borders, and drop shadows
         fallingNotes.forEach { note ->
             val padSpec = DrumPadCatalog.pads.getOrNull(note.padIndex) ?: return@forEach
             val noteY = (note.progress * hitLineYPx).roundToInt() - 32
@@ -158,6 +237,7 @@ fun RhythmHighway(
             } else {
                 "${padSpec.padNumber}·${padSpec.shortName}"
             }
+            val brightBorderColor = HighContrastColumnColors[padSpec.column % HighContrastColumnColors.size]
 
             Box(
                 modifier = Modifier
@@ -168,22 +248,30 @@ fun RhythmHighway(
                             y = noteY
                         )
                     }
-                    .padding(horizontal = 6.dp)
+                    .padding(horizontal = 5.dp)
             ) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(7.dp))
-                        .background(padSpec.accentColor.copy(alpha = 0.24f))
-                        .border(1.5.dp, padSpec.accentColor, RoundedCornerShape(7.dp))
+                        .shadow(elevation = 6.dp, shape = RoundedCornerShape(8.dp))
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(0xFF0A0E16).copy(alpha = 0.92f))
+                        .background(brightBorderColor.copy(alpha = 0.24f))
+                        .border(2.2.dp, brightBorderColor, RoundedCornerShape(8.dp))
                         .padding(vertical = 4.dp, horizontal = 4.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
                         text = label,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = TextPrimary,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            shadow = Shadow(
+                                color = Color.Black,
+                                offset = Offset(0f, 1.5f),
+                                blurRadius = 4f
+                            )
+                        ),
+                        fontWeight = FontWeight.ExtraBold,
+                        color = Color.White,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -209,19 +297,23 @@ fun RhythmHighway(
         // Idle or Count-In hint
         if (!isPlaying) {
             Column(
-                modifier = Modifier.align(Alignment.Center),
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (showBgaLayer) StudioObsidian.copy(alpha = 0.72f) else Color.Transparent)
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(
                     text = stringResource(R.string.highway_idle_title),
                     style = MaterialTheme.typography.titleMedium,
-                    color = TextSecondary,
+                    color = TextPrimary,
                     textAlign = TextAlign.Center
                 )
                 Text(
                     text = stringResource(R.string.highway_idle_subtitle),
                     style = MaterialTheme.typography.labelSmall,
-                    color = TextMuted,
+                    color = if (showBgaLayer) TextSecondary else TextMuted,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.padding(top = 4.dp)
                 )
@@ -275,6 +367,132 @@ fun RhythmHighway(
             }
         }
     }
+}
+
+@Composable
+private fun BgaVideoBackground(
+    videoPath: String,
+    isPlaying: Boolean,
+    chartElapsedMs: Long,
+    muteAudio: Boolean,
+    modifier: Modifier = Modifier
+) {
+    var mediaPlayer by remember(videoPath) { mutableStateOf<MediaPlayer?>(null) }
+    var isPrepared by remember(videoPath) { mutableStateOf(false) }
+
+    DisposableEffect(videoPath) {
+        onDispose {
+            runCatching {
+                mediaPlayer?.stop()
+            }
+            runCatching {
+                mediaPlayer?.release()
+            }
+            mediaPlayer = null
+            isPrepared = false
+        }
+    }
+
+    LaunchedEffect(mediaPlayer, isPrepared, isPlaying, chartElapsedMs, muteAudio) {
+        val player = mediaPlayer ?: return@LaunchedEffect
+        if (!isPrepared) return@LaunchedEffect
+        runCatching {
+            val vol = if (muteAudio) 0f else 0.85f
+            player.setVolume(vol, vol)
+            if (isPlaying) {
+                val targetPos = chartElapsedMs.toInt().coerceAtLeast(0)
+                if (abs(player.currentPosition - targetPos) > 350) {
+                    player.seekTo(targetPos)
+                }
+                if (!player.isPlaying) {
+                    player.start()
+                }
+            } else {
+                if (player.isPlaying) {
+                    player.pause()
+                }
+                if (chartElapsedMs == 0L && player.currentPosition > 100) {
+                    player.seekTo(0)
+                }
+            }
+        }
+    }
+
+    AndroidView(
+        modifier = modifier,
+        factory = { context ->
+            TextureView(context).apply {
+                isOpaque = false
+                surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                    override fun onSurfaceTextureAvailable(surfaceTexture: SurfaceTexture, width: Int, height: Int) {
+                        val surface = Surface(surfaceTexture)
+                        val player = MediaPlayer()
+                        mediaPlayer = player
+                        runCatching {
+                            player.setSurface(surface)
+                            player.setDataSource(videoPath)
+                            player.isLooping = false
+                            val vol = if (muteAudio) 0f else 0.85f
+                            player.setVolume(vol, vol)
+                            player.setOnVideoSizeChangedListener { _, vw, vh ->
+                                applyCenterCropTransform(this@apply, vw, vh)
+                            }
+                            player.setOnPreparedListener { mp ->
+                                isPrepared = true
+                                applyCenterCropTransform(this@apply, mp.videoWidth, mp.videoHeight)
+                                if (isPlaying) {
+                                    mp.seekTo(chartElapsedMs.toInt().coerceAtLeast(0))
+                                    mp.start()
+                                }
+                            }
+                            player.setOnErrorListener { _, _, _ -> true }
+                            player.prepareAsync()
+                        }.onFailure {
+                            runCatching { player.release() }
+                            mediaPlayer = null
+                        }
+                    }
+
+                    override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {
+                        mediaPlayer?.let { mp ->
+                            if (isPrepared) {
+                                applyCenterCropTransform(this@apply, mp.videoWidth, mp.videoHeight)
+                            }
+                        }
+                    }
+
+                    override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
+                        runCatching { mediaPlayer?.release() }
+                        mediaPlayer = null
+                        isPrepared = false
+                        return true
+                    }
+
+                    override fun onSurfaceTextureUpdated(surface: SurfaceTexture) = Unit
+                }
+            }
+        }
+    )
+}
+
+private fun applyCenterCropTransform(textureView: TextureView, videoWidth: Int, videoHeight: Int) {
+    val viewWidth = textureView.width.toFloat()
+    val viewHeight = textureView.height.toFloat()
+    if (viewWidth <= 0f || viewHeight <= 0f || videoWidth <= 0 || videoHeight <= 0) return
+
+    val videoRatio = videoWidth.toFloat() / videoHeight.toFloat()
+    val viewRatio = viewWidth / viewHeight
+    var scaleX = 1f
+    var scaleY = 1f
+    if (videoRatio > viewRatio) {
+        scaleX = videoRatio / viewRatio
+    } else {
+        scaleY = viewRatio / videoRatio
+    }
+
+    val matrix = Matrix()
+    matrix.setScale(scaleX, scaleY, viewWidth / 2f, viewHeight / 2f)
+    textureView.setTransform(matrix)
 }
 
 private fun formatBuiltInNoteStem(stem: String): String {

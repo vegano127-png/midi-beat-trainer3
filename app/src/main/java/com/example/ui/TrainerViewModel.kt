@@ -1,6 +1,9 @@
 package com.example.ui
 
+import android.graphics.BitmapFactory
 import android.net.Uri
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -19,8 +22,10 @@ import com.example.midi.MidiNoteEvent
 import com.example.midi.PadLedColor
 import com.example.rhythm.ActiveFallingNote
 import com.example.rhythm.AppPracticeMode
+import com.example.rhythm.BgaMediaType
 import com.example.rhythm.BmsDtxParser
 import com.example.rhythm.ChartImportFeedback
+import com.example.rhythm.ChartLibraryStorage
 import com.example.rhythm.CustomChart
 import com.example.rhythm.DrumPadCatalog
 import com.example.rhythm.DrumPattern
@@ -35,8 +40,11 @@ import com.example.rhythm.ParsedChartResult
 import com.example.rhythm.PlayDisplayMode
 import com.example.rhythm.RhythmJudgeEngine
 import com.example.rhythm.SafChartRepository
+import com.example.rhythm.ScannedChartEntry
+import com.example.rhythm.ScannedLibraryData
 import com.example.songs.BuiltInPracticeSong
 import com.example.songs.BuiltInPracticeSongs
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -45,6 +53,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 import kotlin.math.abs
 import kotlin.math.floor
 import kotlin.math.pow
@@ -54,6 +64,7 @@ class TrainerViewModel(
     private val midiInput: MidiInputSource,
     private val soundEngine: SoundEngine,
     private val chartRepository: SafChartRepository? = null,
+    private val chartLibraryStorage: ChartLibraryStorage? = null,
     private val judgeEngine: RhythmJudgeEngine = RhythmJudgeEngine(),
     private val nanoTimeProvider: () -> Long = { System.nanoTime() }
 ) : ViewModel() {
@@ -85,6 +96,7 @@ class TrainerViewModel(
     // Saved Drum Practice mode chart state so Song Practice does not overwrite user charts
     private var drumPracticeCustomChart: CustomChart? = null
     private var drumPracticeUseCustomChart: Boolean = false
+    private var drumPracticeFolderPath: String = ""
 
     // MIDI Learning Mode mission engine & clock
     private val missionJudge = MissionJudgeEngine()
@@ -93,8 +105,13 @@ class TrainerViewModel(
     private var nextMissionMetronomeBeat: Int = 0
     private var lastMissionWholeBeat: Int = -1
 
-    // Backing track cursor for Song Practice Mode
+    // Backing track cursor for Song Practice Mode & BGM cursor for BMS/DTX channel 01
     private var nextBackingNoteIndex: Int = 0
+    private var nextBgmNoteIndex: Int = 0
+
+    // Staged BGA images & video files keyed by normalized chart media path
+    private val bgaBitmapsByKey = mutableMapOf<String, ImageBitmap>()
+    private val bgaFilesByKey = mutableMapOf<String, File>()
 
     private val _uiState = MutableStateFlow(
         DrumTrainerUiState(
@@ -147,6 +164,35 @@ class TrainerViewModel(
                 handleMidiCcEvent(ccEvent)
             }
         }
+
+        restoreSavedChartLibrary()
+    }
+
+    private fun restoreSavedChartLibrary() {
+        val saved = chartLibraryStorage?.load() ?: return
+        if (saved.folderUriString != null || saved.charts.isNotEmpty()) {
+            _uiState.update { current ->
+                current.copy(
+                    savedChartFolderUri = saved.folderUriString,
+                    customFolderName = saved.folderName ?: current.customFolderName,
+                    scannedCharts = saved.charts,
+                    folderScanMessage = if (saved.charts.isNotEmpty()) {
+                        "총 ${saved.charts.size}곡을 불러왔습니다"
+                    } else {
+                        current.folderScanMessage
+                    }
+                )
+            }
+        }
+
+        val savedUriStr = saved.folderUriString ?: return
+        val repo = chartRepository ?: return
+        val treeUri = runCatching { Uri.parse(savedUriStr) }.getOrNull() ?: return
+        if (repo.hasPersistedReadPermission(treeUri)) {
+            viewModelScope.launch {
+                scanLibraryFolderInternal(treeUri, clearSelectionMessage = false)
+            }
+        }
     }
 
     fun togglePlayback() {
@@ -171,11 +217,13 @@ class TrainerViewModel(
         nextMetronomeBeatToSchedule = segmentStartBeat.toInt()
         chartZeroAudioNs = startAudioNs + CUSTOM_COUNT_IN_MS * 1_000_000L
         nextBackingNoteIndex = 0
+        nextBgmNoteIndex = 0
 
         currentBeat = segmentStartBeat
         lastWholeBeat = segmentStartBeat.toInt() - 1
         currentTimeMs = -CUSTOM_COUNT_IN_MS.toDouble()
 
+        val initialBga = resolveActiveBgaAtTime(0.0)
         _uiState.update {
             it.copy(
                 isPlaying = true,
@@ -184,7 +232,9 @@ class TrainerViewModel(
                 chartElapsedMs = 0L,
                 lastJudgment = null,
                 stats = judgeEngine.stats,
-                fallingNotes = emptyList()
+                fallingNotes = emptyList(),
+                activeBgaImages = initialBga.first,
+                activeBgaVideoPath = initialBga.second
             )
         }
 
@@ -241,7 +291,29 @@ class TrainerViewModel(
                                         soundName = bNote.sound,
                                         padIndex = bNote.lane,
                                         targetAudioTimeNs = targetAudioNs,
-                                        velocity = 86
+                                        velocity = 72
+                                    )
+                                }
+                            } else {
+                                break
+                            }
+                        }
+                    }
+
+                    // Automatic Channel 01 BGM scheduling for BMS / BME / DTX charts
+                    val bgmNotes = _uiState.value.customChart?.bgmNotes.orEmpty()
+                    if (bgmNotes.isNotEmpty()) {
+                        val horizonMs = currentTimeMs + AUDIO_SCHEDULE_HORIZON_MS
+                        while (nextBgmNoteIndex < bgmNotes.size) {
+                            val bNote = bgmNotes[nextBgmNoteIndex]
+                            if (bNote.timeMs <= horizonMs) {
+                                nextBgmNoteIndex++
+                                if (bNote.timeMs >= currentTimeMs - 25.0) {
+                                    val targetAudioNs = chartZeroAudioNs + bNote.timeMs * 1_000_000L
+                                    soundEngine.scheduleBgmSoundAtAudioTimeNs(
+                                        soundName = bNote.sound,
+                                        targetAudioTimeNs = targetAudioNs,
+                                        velocity = 104
                                     )
                                 }
                             } else {
@@ -291,6 +363,7 @@ class TrainerViewModel(
                     val visibleNotes = judgeEngine.visibleFallingNotesMs(currentTimeMs)
                     val latestFeedback = stepResult.autoTriggered.lastOrNull()?.feedback
                         ?: stepResult.expiredMisses.lastOrNull()
+                    val (bgaImages, bgaVideo) = resolveActiveBgaAtTime(currentTimeMs)
 
                     _uiState.update { current ->
                         current.copy(
@@ -300,7 +373,9 @@ class TrainerViewModel(
                             fallingNotes = visibleNotes,
                             padStates = buildPadStates(visibleNotes),
                             stats = judgeEngine.stats,
-                            lastJudgment = latestFeedback ?: current.lastJudgment
+                            lastJudgment = latestFeedback ?: current.lastJudgment,
+                            activeBgaImages = bgaImages,
+                            activeBgaVideoPath = bgaVideo
                         )
                     }
 
@@ -349,6 +424,7 @@ class TrainerViewModel(
             judgeEngine.reset()
         }
         clearAllHardwareLeds()
+        val idleBga = resolveActiveBgaAtTime(0.0)
         _uiState.update {
             it.copy(
                 isPlaying = false,
@@ -356,7 +432,9 @@ class TrainerViewModel(
                 currentBeatInBar = 0,
                 chartElapsedMs = 0L,
                 fallingNotes = emptyList(),
-                padStates = buildPadStates(emptyList())
+                padStates = buildPadStates(emptyList()),
+                activeBgaImages = idleBga.first,
+                activeBgaVideoPath = idleBga.second
             )
         }
     }
@@ -430,6 +508,19 @@ class TrainerViewModel(
 
     fun playClockTestClick() {
         soundEngine.playMetronome(accent = true)
+    }
+
+    fun setBgaEnabled(enabled: Boolean) {
+        _uiState.update { it.copy(isBgaEnabled = enabled) }
+    }
+
+    fun setBgaBrightness(brightness: Float) {
+        val clamped = brightness.coerceIn(0f, 1f)
+        _uiState.update { it.copy(bgaBrightness = clamped) }
+    }
+
+    fun adjustBgaBrightness(delta: Float) {
+        setBgaBrightness(_uiState.value.bgaBrightness + delta)
     }
 
     // --- JP-1 RGB LED Control ---
@@ -593,7 +684,10 @@ class TrainerViewModel(
                 isCustomChartMode = false,
                 selectedPattern = pattern,
                 lastJudgment = null,
-                stats = judgeEngine.stats
+                stats = judgeEngine.stats,
+                activeBgaImages = emptyList(),
+                activeBgaVideoPath = null,
+                hasActiveBgaMedia = false
             )
         }
         if (wasPlaying) {
@@ -601,14 +695,17 @@ class TrainerViewModel(
         }
     }
 
-    fun loadCustomChart(chart: CustomChart) {
+    fun loadCustomChart(chart: CustomChart, preferredFolderPath: String = "") {
         val wasPlaying = _uiState.value.isPlaying
         if (wasPlaying) {
             stopPlayback()
         }
         drumPracticeCustomChart = chart
         drumPracticeUseCustomChart = true
+        drumPracticeFolderPath = preferredFolderPath
         judgeEngine.setCustomChart(chart)
+        bgaBitmapsByKey.clear()
+        bgaFilesByKey.clear()
         _uiState.update {
             it.copy(
                 isCustomChartMode = true,
@@ -617,12 +714,15 @@ class TrainerViewModel(
                 chartElapsedMs = 0L,
                 customChartError = null,
                 lastJudgment = null,
-                stats = judgeEngine.stats
+                stats = judgeEngine.stats,
+                activeBgaImages = emptyList(),
+                activeBgaVideoPath = null,
+                hasActiveBgaMedia = false
             )
         }
         indexedAudioFolder?.let { folder ->
             viewModelScope.launch {
-                stageAndLoadAudio(folder, chart)
+                stageAndLoadMedia(folder, chart, preferredFolderPath)
             }
         }
     }
@@ -651,10 +751,19 @@ class TrainerViewModel(
         _uiState.update { it.copy(chartImportFeedback = null, customChartError = null) }
     }
 
-    private fun applyImportedOutcome(outcome: ImportedChartOutcome) {
+    private fun applyImportedOutcome(
+        outcome: ImportedChartOutcome,
+        preferredFolderPath: String = "",
+        stageMediaNow: Boolean = true
+    ) {
         outcome.result
             .onSuccess { parsed ->
-                applyParsedChartResult(outcome.fileName, parsed)
+                applyParsedChartResult(
+                    fileName = outcome.fileName,
+                    parsed = parsed,
+                    preferredFolderPath = preferredFolderPath,
+                    stageMediaNow = stageMediaNow
+                )
             }
             .onFailure { err ->
                 val errorText = err.message ?: "${outcome.formatLabel} 파일을 파싱하지 못했습니다."
@@ -672,18 +781,51 @@ class TrainerViewModel(
             }
     }
 
-    private fun applyParsedChartResult(fileName: String, parsed: ParsedChartResult) {
+    private fun applyParsedChartResult(
+        fileName: String,
+        parsed: ParsedChartResult,
+        preferredFolderPath: String = "",
+        stageMediaNow: Boolean = true
+    ) {
         val chart = parsed.toCustomChart()
-        loadCustomChart(chart)
+        if (stageMediaNow) {
+            loadCustomChart(chart, preferredFolderPath)
+        } else {
+            if (_uiState.value.isPlaying) {
+                stopPlayback()
+            }
+            drumPracticeCustomChart = chart
+            drumPracticeUseCustomChart = true
+            drumPracticeFolderPath = preferredFolderPath
+            judgeEngine.setCustomChart(chart)
+            bgaBitmapsByKey.clear()
+            bgaFilesByKey.clear()
+            _uiState.update {
+                it.copy(
+                    isCustomChartMode = true,
+                    customChart = chart,
+                    chartDurationMs = chart.durationMs,
+                    chartElapsedMs = 0L,
+                    customChartError = null,
+                    lastJudgment = null,
+                    stats = judgeEngine.stats,
+                    activeBgaImages = emptyList(),
+                    activeBgaVideoPath = null,
+                    hasActiveBgaMedia = false
+                )
+            }
+        }
         val syncedBpm = parsed.bpm.roundToInt().coerceIn(50, 200)
         val feedback = ChartImportFeedback(
             isSuccess = true,
-            message = "${parsed.format.label} 파싱 완료: 총 ${parsed.notes.size}개의 노트를 불러왔습니다.",
+            message = "${parsed.format.label} 파싱 완료: 노트 ${parsed.notes.size}개, BGM ${parsed.bgmNotes.size}개, BGA ${chart.referencedBgaFiles.size}개",
             fileName = fileName,
             formatLabel = parsed.format.label,
             title = parsed.title,
             bpm = parsed.bpm,
             noteCount = parsed.notes.size,
+            bgmCount = parsed.bgmNotes.size,
+            bgaCount = chart.referencedBgaFiles.size,
             previewNotes = parsed.firstTenNotes
         )
         _uiState.update {
@@ -695,7 +837,139 @@ class TrainerViewModel(
         }
     }
 
-    fun onChartFolderSelected(treeUri: Uri) {
+    fun onSongLibraryFolderSelected(treeUri: Uri) {
+        if (chartRepository == null) return
+        viewModelScope.launch {
+            scanLibraryFolderInternal(treeUri, clearSelectionMessage = true)
+        }
+    }
+
+    fun rescanSavedFolder() {
+        val savedUriStr = _uiState.value.savedChartFolderUri ?: return
+        val treeUri = runCatching { Uri.parse(savedUriStr) }.getOrNull() ?: return
+        onSongLibraryFolderSelected(treeUri)
+    }
+
+    private suspend fun scanLibraryFolderInternal(
+        treeUri: Uri,
+        clearSelectionMessage: Boolean
+    ) {
+        val repo = chartRepository ?: return
+        _uiState.update {
+            it.copy(
+                isScanningFolder = true,
+                customChartError = null,
+                folderScanMessage = if (clearSelectionMessage) "폴더와 하위 폴더를 스캔하는 중…" else it.folderScanMessage
+            )
+        }
+
+        repo.scanLibraryFolder(treeUri)
+            .onSuccess { libraryResult ->
+                val folder = libraryResult.indexedFolder
+                val charts = libraryResult.scannedCharts
+                val uriString = treeUri.toString()
+                indexedAudioFolder = folder
+
+                chartLibraryStorage?.save(
+                    ScannedLibraryData(
+                        folderUriString = uriString,
+                        folderName = folder.folderName,
+                        charts = charts
+                    )
+                )
+
+                val message = if (charts.isNotEmpty()) {
+                    "총 ${charts.size}곡을 찾았습니다"
+                } else {
+                    "선택한 폴더에서 .bms, .bme, .dtx 곡을 찾지 못했습니다"
+                }
+
+                _uiState.update {
+                    it.copy(
+                        savedChartFolderUri = uriString,
+                        customFolderName = folder.folderName,
+                        scannedCharts = charts,
+                        isScanningFolder = false,
+                        folderScanMessage = message
+                    )
+                }
+
+                val currentChart = _uiState.value.customChart
+                if (currentChart != null && _uiState.value.appMode == AppPracticeMode.DRUM_PRACTICE && drumPracticeUseCustomChart) {
+                    stageAndLoadMedia(folder, currentChart, drumPracticeFolderPath)
+                }
+            }
+            .onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isScanningFolder = false,
+                        customChartError = err.message ?: "선택한 폴더를 스캔하지 못했습니다."
+                    )
+                }
+            }
+    }
+
+    fun selectScannedChart(entry: ScannedChartEntry, autoStartPlayback: Boolean = true) {
+        val repo = chartRepository ?: return
+        viewModelScope.launch {
+            if (_uiState.value.isPlaying) {
+                stopPlayback()
+            }
+            _uiState.update {
+                it.copy(
+                    customChartError = null,
+                    selectedScannedChartUri = entry.chartUriString
+                )
+            }
+
+            if (indexedAudioFolder == null) {
+                val savedUriStr = _uiState.value.savedChartFolderUri
+                if (savedUriStr != null) {
+                    val treeUri = runCatching { Uri.parse(savedUriStr) }.getOrNull()
+                    if (treeUri != null) {
+                        repo.scanFolder(treeUri).onSuccess { folder ->
+                            indexedAudioFolder = folder
+                        }
+                    }
+                }
+            }
+
+            val chartUri = runCatching { Uri.parse(entry.chartUriString) }.getOrNull()
+            if (chartUri == null) {
+                _uiState.update { it.copy(customChartError = "잘못된 곡 파일 경로입니다.") }
+                return@launch
+            }
+
+            val outcome = repo.importChartFile(chartUri)
+            outcome.result
+                .onSuccess { parsed ->
+                    val chart = parsed.toCustomChart()
+                    applyParsedChartResult(
+                        fileName = outcome.fileName,
+                        parsed = parsed,
+                        preferredFolderPath = entry.folderPath,
+                        stageMediaNow = false
+                    )
+                    indexedAudioFolder?.let { folder ->
+                        stageAndLoadMedia(folder, chart, preferredFolderPath = entry.folderPath)
+                    }
+                    if (autoStartPlayback) {
+                        startPlayback()
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(customChartError = err.message ?: "'${entry.title}' 곡을 불러오지 못했습니다.")
+                    }
+                }
+        }
+    }
+
+    fun onChartFolderSelected(treeUri: Uri, autoLoadChart: Boolean = true) {
+        if (autoLoadChart) {
+            onSongLibraryFolderSelected(treeUri)
+            return
+        }
         val repo = chartRepository ?: return
         viewModelScope.launch {
             _uiState.update { it.copy(customChartError = null) }
@@ -703,32 +977,7 @@ class TrainerViewModel(
                 .onSuccess { folder ->
                     indexedAudioFolder = folder
                     _uiState.update { it.copy(customFolderName = folder.folderName) }
-
-                    var activeChart = _uiState.value.customChart
-                    if (folder.chartJsonUri != null) {
-                        val outcome = repo.importChartFile(folder.chartJsonUri)
-                        outcome.result
-                            .onSuccess { parsed ->
-                                activeChart = parsed.toCustomChart()
-                                applyParsedChartResult(outcome.fileName, parsed)
-                            }
-                            .onFailure { err ->
-                                val errorText = err.message ?: "폴더 내 채보를 파싱하지 못했습니다."
-                                _uiState.update {
-                                    it.copy(
-                                        customChartError = errorText,
-                                        chartImportFeedback = ChartImportFeedback(
-                                            isSuccess = false,
-                                            message = errorText,
-                                            fileName = outcome.fileName,
-                                            formatLabel = outcome.formatLabel
-                                        )
-                                    )
-                                }
-                            }
-                    }
-
-                    stageAndLoadAudio(folder, activeChart)
+                    stageAndLoadMedia(folder, _uiState.value.customChart, drumPracticeFolderPath)
                 }
                 .onFailure { err ->
                     _uiState.update {
@@ -738,14 +987,22 @@ class TrainerViewModel(
         }
     }
 
-    private suspend fun stageAndLoadAudio(folder: IndexedAudioFolder, chart: CustomChart?) {
+    private suspend fun stageAndLoadMedia(
+        folder: IndexedAudioFolder,
+        chart: CustomChart?,
+        preferredFolderPath: String = ""
+    ) {
         val repo = chartRepository ?: return
-        val requested = chart?.referencedSounds ?: emptySet()
-        val staged = repo.stageAudioFilesToCache(folder, requested)
-        if (staged.isEmpty()) {
+        val requestedAudio = chart?.referencedSounds ?: emptySet()
+        val stagedAudio = repo.stageAudioFilesToCache(
+            folder = folder,
+            requestedSounds = requestedAudio,
+            preferredFolderPath = preferredFolderPath
+        )
+        if (stagedAudio.isEmpty()) {
             _uiState.update {
                 it.copy(
-                    customChartError = if (requested.isNotEmpty()) {
+                    customChartError = if (requestedAudio.isNotEmpty()) {
                         "'${folder.folderName}' 폴더에서 일치하는 오디오 파일을 찾지 못했습니다."
                     } else {
                         "'${folder.folderName}' 폴더에 오디오 파일이 없습니다."
@@ -754,8 +1011,113 @@ class TrainerViewModel(
             }
             soundEngine.clearCustomSamples()
         } else {
-            soundEngine.loadCustomSamples(staged)
+            soundEngine.loadCustomSamples(stagedAudio)
         }
+
+        val requestedBga = chart?.referencedBgaFiles ?: emptySet()
+        val stagedBga = repo.stageBgaFilesToCache(
+            folder = folder,
+            requestedBgaFiles = requestedBga,
+            preferredFolderPath = preferredFolderPath
+        )
+        bgaBitmapsByKey.clear()
+        bgaFilesByKey.clear()
+        if (stagedBga.isNotEmpty()) {
+            withContext(Dispatchers.IO) {
+                val decodedCache = hashMapOf<String, ImageBitmap>()
+                stagedBga.forEach { (rawKey, file) ->
+                    val normalized = rawKey.replace('\\', '/').trim().lowercase()
+                    val baseName = normalized.substringAfterLast('/')
+                    bgaFilesByKey[rawKey] = file
+                    bgaFilesByKey[normalized] = file
+                    bgaFilesByKey.putIfAbsent(baseName, file)
+
+                    if (!BmsDtxParser.isVideoExtension(file.name)) {
+                        val bmp = decodedCache.getOrPut(file.absolutePath) {
+                            decodeScaledImageBitmap(file) ?: return@forEach
+                        }
+                        bgaBitmapsByKey[rawKey] = bmp
+                        bgaBitmapsByKey[normalized] = bmp
+                        bgaBitmapsByKey.putIfAbsent(baseName, bmp)
+                    }
+                }
+            }
+        }
+
+        val previewBga = resolveActiveBgaAtTime(0.0)
+        _uiState.update {
+            it.copy(
+                activeBgaImages = previewBga.first,
+                activeBgaVideoPath = previewBga.second,
+                hasActiveBgaMedia = bgaFilesByKey.isNotEmpty()
+            )
+        }
+    }
+
+    private fun decodeScaledImageBitmap(file: File): ImageBitmap? {
+        return runCatching {
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, opts)
+            val maxDim = maxOf(opts.outWidth, opts.outHeight)
+            var sample = 1
+            while (maxDim / sample > 1080) {
+                sample *= 2
+            }
+            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
+            BitmapFactory.decodeFile(file.absolutePath, decodeOpts)?.asImageBitmap()
+        }.getOrNull()
+    }
+
+    private fun lookupBgaBitmap(path: String?): ImageBitmap? {
+        if (path.isNullOrBlank()) return null
+        val normalized = path.replace('\\', '/').trim().lowercase()
+        val baseName = normalized.substringAfterLast('/')
+        return bgaBitmapsByKey[path] ?: bgaBitmapsByKey[normalized] ?: bgaBitmapsByKey[baseName]
+    }
+
+    private fun lookupBgaVideoFile(path: String?): File? {
+        if (path.isNullOrBlank()) return null
+        val normalized = path.replace('\\', '/').trim().lowercase()
+        val baseName = normalized.substringAfterLast('/')
+        return bgaFilesByKey[path] ?: bgaFilesByKey[normalized] ?: bgaFilesByKey[baseName]
+    }
+
+    private fun resolveActiveBgaAtTime(timeMs: Double): Pair<List<ImageBitmap>, String?> {
+        val state = _uiState.value
+        if (state.appMode != AppPracticeMode.DRUM_PRACTICE || !state.isCustomChartMode) {
+            return emptyList<ImageBitmap>() to null
+        }
+        val chart = state.customChart ?: return emptyList<ImageBitmap>() to null
+        if (bgaFilesByKey.isEmpty()) return emptyList<ImageBitmap>() to null
+
+        val clampedMs = timeMs.coerceAtLeast(0.0)
+        val activeLayerImages = sortedMapOf<Int, String>()
+        var activeVideoPath: String? = null
+
+        for (ev in chart.bgaEvents) {
+            if (ev.timeMs > clampedMs) break
+            if (ev.layer == -1 || ev.type == BgaMediaType.VIDEO) {
+                activeVideoPath = ev.mediaPath
+            } else {
+                activeLayerImages[ev.layer] = ev.mediaPath
+            }
+        }
+
+        if (activeLayerImages.isEmpty() && !chart.staticBgaImage.isNullOrBlank()) {
+            activeLayerImages[0] = chart.staticBgaImage
+        }
+        if (activeVideoPath == null && !chart.bgaVideoFile.isNullOrBlank()) {
+            activeVideoPath = chart.bgaVideoFile
+        }
+
+        val images = activeLayerImages.entries
+            .sortedBy { it.key }
+            .mapNotNull { lookupBgaBitmap(it.value) }
+
+        val videoFile = lookupBgaVideoFile(activeVideoPath)
+            ?.takeIf { BmsDtxParser.isVideoExtension(it.name) }
+
+        return images to videoFile?.absolutePath
     }
 
     fun clearCustomChartMode() {
@@ -766,7 +1128,10 @@ class TrainerViewModel(
             it.copy(
                 isCustomChartMode = false,
                 lastJudgment = null,
-                stats = judgeEngine.stats
+                stats = judgeEngine.stats,
+                activeBgaImages = emptyList(),
+                activeBgaVideoPath = null,
+                hasActiveBgaMedia = false
             )
         }
     }
@@ -785,6 +1150,12 @@ class TrainerViewModel(
                 val savedChart = drumPracticeCustomChart
                 if (drumPracticeUseCustomChart && savedChart != null) {
                     judgeEngine.setCustomChart(savedChart)
+                    val idleBga = if (bgaFilesByKey.isNotEmpty()) {
+                        _uiState.update { it.copy(appMode = mode, isCustomChartMode = true, customChart = savedChart) }
+                        resolveActiveBgaAtTime(0.0)
+                    } else {
+                        emptyList<ImageBitmap>() to null
+                    }
                     _uiState.update {
                         it.copy(
                             appMode = mode,
@@ -793,7 +1164,10 @@ class TrainerViewModel(
                             chartDurationMs = savedChart.durationMs,
                             chartElapsedMs = 0L,
                             lastJudgment = null,
-                            stats = judgeEngine.stats
+                            stats = judgeEngine.stats,
+                            activeBgaImages = idleBga.first,
+                            activeBgaVideoPath = idleBga.second,
+                            hasActiveBgaMedia = bgaFilesByKey.isNotEmpty()
                         )
                     }
                 } else {
@@ -804,17 +1178,33 @@ class TrainerViewModel(
                             isCustomChartMode = false,
                             customChart = savedChart,
                             lastJudgment = null,
-                            stats = judgeEngine.stats
+                            stats = judgeEngine.stats,
+                            activeBgaImages = emptyList(),
+                            activeBgaVideoPath = null,
+                            hasActiveBgaMedia = false
                         )
                     }
                 }
             }
             AppPracticeMode.MIDI_LEARNING -> {
-                _uiState.update { it.copy(appMode = mode) }
+                _uiState.update {
+                    it.copy(
+                        appMode = mode,
+                        activeBgaImages = emptyList(),
+                        activeBgaVideoPath = null
+                    )
+                }
             }
             AppPracticeMode.SONG_PRACTICE -> {
                 val song = current.songPractice.selectedSong ?: BuiltInPracticeSongs.all.first()
-                _uiState.update { it.copy(appMode = mode) }
+                _uiState.update {
+                    it.copy(
+                        appMode = mode,
+                        activeBgaImages = emptyList(),
+                        activeBgaVideoPath = null,
+                        hasActiveBgaMedia = false
+                    )
+                }
                 applyPracticeSong(song)
             }
         }
@@ -1352,14 +1742,16 @@ class TrainerViewModel(
     class Factory(
         private val midiInput: MidiInputSource,
         private val soundEngine: SoundEngine,
-        private val chartRepository: SafChartRepository
+        private val chartRepository: SafChartRepository,
+        private val chartLibraryStorage: ChartLibraryStorage
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
             return TrainerViewModel(
                 midiInput = midiInput,
                 soundEngine = soundEngine,
-                chartRepository = chartRepository
+                chartRepository = chartRepository,
+                chartLibraryStorage = chartLibraryStorage
             ) as T
         }
     }

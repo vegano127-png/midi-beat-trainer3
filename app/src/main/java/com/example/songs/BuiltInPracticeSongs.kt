@@ -6,9 +6,9 @@ import com.example.rhythm.CustomChart
 import kotlin.math.roundToLong
 
 /**
- * 7 built-in copyright-free practice songs:
+ * 25 built-in copyright-free practice songs:
  * - 3 original classical-style piano/cello pieces (BPM 80..100)
- * - 2 public-domain classical arrangements (Bach, Beethoven, BPM 80..100)
+ * - 20 public-domain classical arrangements (30s~1min each, piano/cello synth)
  * - 2 original synthesized hip-hop drum & bass beats (BPM 90..100)
  *
  * Each song embeds a JSON chart parsed through ChartJsonParser so the app reuses
@@ -26,9 +26,8 @@ object BuiltInPracticeSongs {
         listOf(
             buildDawnPrelude(),
             buildLakesideAdagio(),
-            buildAutumnEtude(),
-            buildBachMinuetInG(),
-            buildBeethovenOdeToJoy(),
+            buildAutumnEtude()
+        ) + PublicDomainClassicalSongs.all() + listOf(
             buildSeoulLofiBreak(),
             buildNeonBoomBap()
         )

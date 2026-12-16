@@ -1,5 +1,17 @@
 package com.example.rhythm
 
+enum class BgaMediaType {
+    IMAGE,
+    VIDEO
+}
+
+data class BgaTimelineEvent(
+    val timeMs: Long,
+    val layer: Int, // 0 = base(04), 1 = layer(07), 2..7 = DTX layers 55..60, -1 = video(54)
+    val mediaPath: String,
+    val type: BgaMediaType
+)
+
 data class ChartNoteEntry(
     val timeMs: Long,
     val lane: Int,
@@ -11,10 +23,26 @@ data class CustomChart(
     val notes: List<ChartNoteEntry>,
     val durationMs: Long,
     val bpm: Double? = null,
-    val formatLabel: String = "JSON"
+    val formatLabel: String = "JSON",
+    val difficultyLabel: String? = null,
+    val bgmNotes: List<ChartNoteEntry> = emptyList(),
+    val bgaEvents: List<BgaTimelineEvent> = emptyList(),
+    val bgaVideoFile: String? = null,
+    val staticBgaImage: String? = null
 ) {
     val referencedSounds: Set<String>
-        get() = notes.mapNotNull { it.sound.trim().takeIf(String::isNotEmpty) }.toSet()
+        get() = (notes.asSequence() + bgmNotes.asSequence())
+            .mapNotNull { it.sound.trim().takeIf(String::isNotEmpty) }
+            .toSet()
+
+    val referencedBgaFiles: Set<String>
+        get() = buildSet {
+            bgaVideoFile?.trim()?.takeIf(String::isNotEmpty)?.let(::add)
+            staticBgaImage?.trim()?.takeIf(String::isNotEmpty)?.let(::add)
+            bgaEvents.forEach { ev ->
+                ev.mediaPath.trim().takeIf(String::isNotEmpty)?.let(::add)
+            }
+        }
 }
 
 /**

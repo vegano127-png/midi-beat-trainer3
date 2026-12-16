@@ -255,7 +255,7 @@ private fun SongTopControlsBar(
                         val meta = if (selectedSong != null) {
                             "${selectedSong.category.label} · ${selectedSong.difficulty.label} · ${selectedSong.chart.notes.size}노트"
                         } else {
-                            "총 7곡 내장"
+                            "총 ${uiState.songPractice.songs.size}곡 내장"
                         }
                         Text(
                             text = meta,
@@ -488,7 +488,7 @@ private fun PracticeSongPickerSheet(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Text(
-                text = "일반 연습곡 선택 (내장 7곡)",
+                text = "일반 연습곡 선택 (내장 ${songs.size}곡)",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
                 color = TextPrimary
@@ -557,7 +557,7 @@ private fun PracticeSongPickerSheet(
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(360.dp),
+                    .height(420.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 grouped.forEach { (category, catSongs) ->

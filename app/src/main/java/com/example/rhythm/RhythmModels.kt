@@ -1,5 +1,6 @@
 package com.example.rhythm
 
+import androidx.compose.ui.graphics.ImageBitmap
 import com.example.audio.AudioClockStatus
 import com.example.audio.CustomAudioLoadStatus
 import com.example.learning.MidiLearningUiState
@@ -121,6 +122,8 @@ data class ChartImportFeedback(
     val title: String = "",
     val bpm: Double = 0.0,
     val noteCount: Int = 0,
+    val bgmCount: Int = 0,
+    val bgaCount: Int = 0,
     val previewNotes: List<ChartNoteEntry> = emptyList()
 )
 
@@ -140,12 +143,22 @@ data class DrumTrainerUiState(
     val isCustomChartMode: Boolean = false,
     val customChart: CustomChart? = null,
     val customFolderName: String? = null,
+    val savedChartFolderUri: String? = null,
+    val scannedCharts: List<ScannedChartEntry> = emptyList(),
+    val selectedScannedChartUri: String? = null,
+    val isScanningFolder: Boolean = false,
+    val folderScanMessage: String? = null,
     val customAudioStatus: CustomAudioLoadStatus = CustomAudioLoadStatus(),
     val customChartError: String? = null,
     val chartImportFeedback: ChartImportFeedback? = null,
     val isAutoPlayEnabled: Boolean = false,
     val chartElapsedMs: Long = 0L,
     val chartDurationMs: Long = 0L,
+    val isBgaEnabled: Boolean = true,
+    val bgaBrightness: Float = 0.5f,
+    val activeBgaImages: List<ImageBitmap> = emptyList(),
+    val activeBgaVideoPath: String? = null,
+    val hasActiveBgaMedia: Boolean = false,
     val fallingNotes: List<ActiveFallingNote> = emptyList(),
     val padStates: Map<Int, PadVisualState> = emptyMap(),
     val lastJudgment: JudgmentFeedback? = null,

@@ -14,7 +14,12 @@ data class ParsedChartResult(
     val title: String,
     val bpm: Double,
     val notes: List<ChartNoteEntry>,
-    val durationMs: Long
+    val durationMs: Long,
+    val difficultyLabel: String = "중급",
+    val bgmNotes: List<ChartNoteEntry> = emptyList(),
+    val bgaEvents: List<BgaTimelineEvent> = emptyList(),
+    val bgaVideoFile: String? = null,
+    val staticBgaImage: String? = null
 ) {
     val firstTenNotes: List<ChartNoteEntry>
         get() = notes.take(10)
@@ -25,15 +30,21 @@ data class ParsedChartResult(
             notes = notes,
             durationMs = durationMs,
             bpm = bpm,
-            formatLabel = format.label
+            formatLabel = format.label,
+            difficultyLabel = difficultyLabel,
+            bgmNotes = bgmNotes,
+            bgaEvents = bgaEvents,
+            bgaVideoFile = bgaVideoFile,
+            staticBgaImage = staticBgaImage
         )
     }
 }
 
 /**
  * Dispatcher + parsers for .bms, .bme, and .dtx rhythm chart formats.
- * Converts measure/grid events, #MMM02 measure scales, and #MMM03/#MMM08 BPM changes
- * into millisecond-accurate ChartNoteEntry items mapped to the 16-pad finger drum lanes.
+ * Converts measure/grid events, #MMM02 measure scales, #MMM03/#MMM08 BPM changes,
+ * channel 01 BGM notes, and channels 04/07/54/55..60 BGA image/video layers
+ * into millisecond-accurate timeline items mapped to the 16-pad finger drum lanes.
  */
 object BmsDtxParser {
 
@@ -67,10 +78,106 @@ object BmsDtxParser {
                     title = chart.name,
                     bpm = chart.bpm ?: 120.0,
                     notes = chart.notes,
-                    durationMs = chart.durationMs
+                    durationMs = chart.durationMs,
+                    difficultyLabel = resolveDifficultyLabel(
+                        title = chart.name,
+                        noteCount = chart.notes.size,
+                        durationMs = chart.durationMs
+                    ),
+                    bgmNotes = chart.bgmNotes,
+                    bgaEvents = chart.bgaEvents,
+                    bgaVideoFile = chart.bgaVideoFile,
+                    staticBgaImage = chart.staticBgaImage
                 )
             }
         }
+    }
+
+    internal fun resolveDifficultyLabel(
+        bmsDifficulty: Int? = null,
+        playLevel: Int? = null,
+        dtxLevel: Int? = null,
+        title: String = "",
+        noteCount: Int = 0,
+        durationMs: Long = 0L
+    ): String {
+        if (bmsDifficulty != null) {
+            return when (bmsDifficulty) {
+                1, 2 -> "초급"
+                3 -> "중급"
+                else -> "고급"
+            }
+        }
+        if (dtxLevel != null && dtxLevel > 0) {
+            return if (dtxLevel >= 100) {
+                when {
+                    dtxLevel <= 350 -> "초급"
+                    dtxLevel <= 650 -> "중급"
+                    else -> "고급"
+                }
+            } else {
+                when {
+                    dtxLevel <= 35 -> "초급"
+                    dtxLevel <= 65 -> "중급"
+                    else -> "고급"
+                }
+            }
+        }
+        if (playLevel != null && playLevel > 0) {
+            return when {
+                playLevel <= 4 -> "초급"
+                playLevel <= 8 -> "중급"
+                else -> "고급"
+            }
+        }
+
+        val upperTitle = title.uppercase()
+        when {
+            upperTitle.contains("[BEGINNER]") ||
+                upperTitle.contains("[EASY]") ||
+                upperTitle.contains("[BASIC]") ||
+                upperTitle.contains("(EASY)") ||
+                upperTitle.contains("(BEGINNER)") -> return "초급"
+            upperTitle.contains("[ANOTHER]") ||
+                upperTitle.contains("[INSANE]") ||
+                upperTitle.contains("[EXPERT]") ||
+                upperTitle.contains("[EXTREME]") ||
+                upperTitle.contains("[MASTER]") ||
+                upperTitle.contains("(HARD)") -> return "고급"
+            upperTitle.contains("[NORMAL]") ||
+                upperTitle.contains("[HYPER]") ||
+                upperTitle.contains("[STANDARD]") ||
+                upperTitle.contains("(NORMAL)") -> return "중급"
+        }
+
+        val seconds = (durationMs / 1000.0).coerceAtLeast(1.0)
+        val nps = noteCount / seconds
+        return when {
+            nps < 2.2 -> "초급"
+            nps < 4.5 -> "중급"
+            else -> "고급"
+        }
+    }
+
+    internal fun isVideoExtension(path: String): Boolean {
+        val lower = path.trim().lowercase()
+        return lower.endsWith(".mp4") ||
+            lower.endsWith(".webm") ||
+            lower.endsWith(".avi") ||
+            lower.endsWith(".mkv") ||
+            lower.endsWith(".mov") ||
+            lower.endsWith(".mpg") ||
+            lower.endsWith(".mpeg") ||
+            lower.endsWith(".m4v") ||
+            lower.endsWith(".3gp")
+    }
+
+    internal fun cleanMediaPath(raw: String): String {
+        return raw.trim()
+            .removeSurrounding("\"")
+            .removeSurrounding("'")
+            .trim()
+            .replace('\\', '/')
     }
 }
 
@@ -84,7 +191,14 @@ object BmsParser {
         val lines = content.removePrefix("\uFEFF").lineSequence()
         var title = ""
         var baseBpm = 120.0
+        var bmsDifficulty: Int? = null
+        var playLevel: Int? = null
+        var videoFile: String? = null
+        var staticBgaImage: String? = null
         val wavMap = hashMapOf<String, String>()
+        val bmpMap = hashMapOf<String, String>()
+        val aviMap = hashMapOf<String, String>()
+        val videoMap = hashMapOf<String, String>()
         val bpmMap = hashMapOf<String, Double>()
         val measureScale = hashMapOf<Int, Double>()
         val rawEvents = mutableListOf<GridEvent>()
@@ -162,8 +276,57 @@ object BmsParser {
                 }
                 upper.startsWith("#WAV") && line.length > 6 -> {
                     val key = line.substring(4, 6).uppercase()
-                    val value = line.substring(6).trimStart(':', ' ', '\t').trim().replace('\\', '/')
+                    val value = BmsDtxParser.cleanMediaPath(line.substring(6).trimStart(':', ' ', '\t'))
                     if (value.isNotEmpty()) wavMap[key] = value
+                }
+                upper.startsWith("#BMP") && line.length > 6 -> {
+                    val key = line.substring(4, 6).uppercase()
+                    val value = BmsDtxParser.cleanMediaPath(line.substring(6).trimStart(':', ' ', '\t'))
+                    if (value.isNotEmpty()) bmpMap[key] = value
+                }
+                upper.startsWith("#AVI") && line.length > 6 -> {
+                    val key = line.substring(4, 6).uppercase()
+                    val value = BmsDtxParser.cleanMediaPath(line.substring(6).trimStart(':', ' ', '\t'))
+                    if (value.isNotEmpty()) aviMap[key] = value
+                }
+                upper.startsWith("#VIDEOFILE") -> {
+                    extractHeaderValue(line, "#VIDEOFILE")?.let {
+                        val cleaned = BmsDtxParser.cleanMediaPath(it)
+                        if (cleaned.isNotEmpty()) videoFile = cleaned
+                    }
+                }
+                upper.startsWith("#MOVIE") -> {
+                    extractHeaderValue(line, "#MOVIE")?.let {
+                        val cleaned = BmsDtxParser.cleanMediaPath(it)
+                        if (cleaned.isNotEmpty()) videoFile = cleaned
+                    }
+                }
+                upper.startsWith("#VIDEO") && line.length > 8 -> {
+                    val key = line.substring(6, 8).uppercase()
+                    val value = BmsDtxParser.cleanMediaPath(line.substring(8).trimStart(':', ' ', '\t'))
+                    if (value.isNotEmpty()) videoMap[key] = value
+                }
+                upper.startsWith("#STAGEFILE") -> {
+                    extractHeaderValue(line, "#STAGEFILE")?.let {
+                        val cleaned = BmsDtxParser.cleanMediaPath(it)
+                        if (cleaned.isNotEmpty()) staticBgaImage = cleaned
+                    }
+                }
+                upper.startsWith("#BACKBMP") -> {
+                    extractHeaderValue(line, "#BACKBMP")?.let {
+                        val cleaned = BmsDtxParser.cleanMediaPath(it)
+                        if (cleaned.isNotEmpty() && staticBgaImage == null) staticBgaImage = cleaned
+                    }
+                }
+                upper.startsWith("#DIFFICULTY") -> {
+                    extractHeaderValue(line, "#DIFFICULTY")?.toIntOrNull()?.let {
+                        bmsDifficulty = it
+                    }
+                }
+                upper.startsWith("#PLAYLEVEL") -> {
+                    extractHeaderValue(line, "#PLAYLEVEL")?.toIntOrNull()?.let {
+                        playLevel = it
+                    }
                 }
             }
         }
@@ -175,19 +338,45 @@ object BmsParser {
             rawEvents = rawEvents,
             bpmMap = bpmMap,
             wavMap = wavMap,
+            bmpMap = bmpMap,
+            aviMap = aviMap,
+            videoMap = videoMap,
+            fallbackVideoFile = videoFile,
             channelMapper = ::mapBmsChannelToPad
         )
 
-        require(timeline.notes.isNotEmpty()) {
+        require(timeline.notes.isNotEmpty() || timeline.bgmNotes.isNotEmpty()) {
             "${format.label} 파일에서 연주 가능한 노트를 찾을 수 없습니다."
         }
+
+        val resolvedStaticBga = staticBgaImage
+            ?: timeline.bgaEvents.firstOrNull { it.type == BgaMediaType.IMAGE }?.mediaPath
+            ?: bmpMap.entries.firstOrNull { it.key != "00" && !BmsDtxParser.isVideoExtension(it.value) }?.value
+
+        val resolvedVideoFile = videoFile
+            ?: aviMap.values.firstOrNull()
+            ?: videoMap.values.firstOrNull()
+            ?: bmpMap.values.firstOrNull { BmsDtxParser.isVideoExtension(it) }
+
+        val difficultyLabel = BmsDtxParser.resolveDifficultyLabel(
+            bmsDifficulty = bmsDifficulty,
+            playLevel = playLevel,
+            title = resolvedTitle,
+            noteCount = timeline.notes.size,
+            durationMs = timeline.durationMs
+        )
 
         ParsedChartResult(
             format = format,
             title = resolvedTitle,
             bpm = baseBpm,
             notes = timeline.notes,
-            durationMs = timeline.durationMs
+            durationMs = timeline.durationMs,
+            difficultyLabel = difficultyLabel,
+            bgmNotes = timeline.bgmNotes,
+            bgaEvents = timeline.bgaEvents,
+            bgaVideoFile = resolvedVideoFile,
+            staticBgaImage = resolvedStaticBga
         )
     }
 
@@ -236,7 +425,13 @@ object DtxParser {
         val lines = content.removePrefix("\uFEFF").lineSequence()
         var title = ""
         var baseBpm = 120.0
+        var dtxLevel: Int? = null
+        var videoFile: String? = null
+        var staticBgaImage: String? = null
         val wavMap = hashMapOf<String, String>()
+        val bmpMap = hashMapOf<String, String>()
+        val aviMap = hashMapOf<String, String>()
+        val videoMap = hashMapOf<String, String>()
         val bpmMap = hashMapOf<String, Double>()
         val measureScale = hashMapOf<Int, Double>()
         val rawEvents = mutableListOf<GridEvent>()
@@ -285,8 +480,53 @@ object DtxParser {
                 }
                 cleanUpper.startsWith("#WAV") && cleanLine.length > 6 -> {
                     val key = cleanLine.substring(4, 6).uppercase()
-                    val value = cleanLine.substring(6).trimStart(':', ' ', '\t').trim().replace('\\', '/')
+                    val value = BmsDtxParser.cleanMediaPath(cleanLine.substring(6).trimStart(':', ' ', '\t'))
                     if (value.isNotEmpty()) wavMap[key] = value
+                }
+                cleanUpper.startsWith("#BMP") && cleanLine.length > 6 -> {
+                    val key = cleanLine.substring(4, 6).uppercase()
+                    val value = BmsDtxParser.cleanMediaPath(cleanLine.substring(6).trimStart(':', ' ', '\t'))
+                    if (value.isNotEmpty()) bmpMap[key] = value
+                }
+                cleanUpper.startsWith("#AVI") && cleanLine.length > 6 -> {
+                    val key = cleanLine.substring(4, 6).uppercase()
+                    val value = BmsDtxParser.cleanMediaPath(cleanLine.substring(6).trimStart(':', ' ', '\t'))
+                    if (value.isNotEmpty()) aviMap[key] = value
+                }
+                cleanUpper.startsWith("#VIDEOFILE") -> {
+                    extractDtxHeaderValue(cleanLine, "#VIDEOFILE", stripComments = true)?.let {
+                        val cleaned = BmsDtxParser.cleanMediaPath(it)
+                        if (cleaned.isNotEmpty()) videoFile = cleaned
+                    }
+                }
+                cleanUpper.startsWith("#MOVIE") -> {
+                    extractDtxHeaderValue(cleanLine, "#MOVIE", stripComments = true)?.let {
+                        val cleaned = BmsDtxParser.cleanMediaPath(it)
+                        if (cleaned.isNotEmpty()) videoFile = cleaned
+                    }
+                }
+                cleanUpper.startsWith("#VIDEO") && cleanLine.length > 8 -> {
+                    val key = cleanLine.substring(6, 8).uppercase()
+                    val value = BmsDtxParser.cleanMediaPath(cleanLine.substring(8).trimStart(':', ' ', '\t'))
+                    if (value.isNotEmpty()) videoMap[key] = value
+                }
+                cleanUpper.startsWith("#STAGEFILE") -> {
+                    extractDtxHeaderValue(cleanLine, "#STAGEFILE", stripComments = true)?.let {
+                        val cleaned = BmsDtxParser.cleanMediaPath(it)
+                        if (cleaned.isNotEmpty()) staticBgaImage = cleaned
+                    }
+                }
+                cleanUpper.startsWith("#BACKBMP") || cleanUpper.startsWith("#PREIMAGE") -> {
+                    val prefix = if (cleanUpper.startsWith("#BACKBMP")) "#BACKBMP" else "#PREIMAGE"
+                    extractDtxHeaderValue(cleanLine, prefix, stripComments = true)?.let {
+                        val cleaned = BmsDtxParser.cleanMediaPath(it)
+                        if (cleaned.isNotEmpty() && staticBgaImage == null) staticBgaImage = cleaned
+                    }
+                }
+                cleanUpper.startsWith("#DLEVEL") -> {
+                    extractDtxHeaderValue(cleanLine, "#DLEVEL", stripComments = true)?.toIntOrNull()?.let {
+                        dtxLevel = it
+                    }
                 }
             }
         }
@@ -298,19 +538,44 @@ object DtxParser {
             rawEvents = rawEvents,
             bpmMap = bpmMap,
             wavMap = wavMap,
+            bmpMap = bmpMap,
+            aviMap = aviMap,
+            videoMap = videoMap,
+            fallbackVideoFile = videoFile,
             channelMapper = ::mapDtxChannelToPad
         )
 
-        require(timeline.notes.isNotEmpty()) {
+        require(timeline.notes.isNotEmpty() || timeline.bgmNotes.isNotEmpty()) {
             "DTX 파일에서 연주 가능한 드럼 노트를 찾을 수 없습니다."
         }
+
+        val resolvedStaticBga = staticBgaImage
+            ?: timeline.bgaEvents.firstOrNull { it.type == BgaMediaType.IMAGE }?.mediaPath
+            ?: bmpMap.entries.firstOrNull { it.key != "00" && !BmsDtxParser.isVideoExtension(it.value) }?.value
+
+        val resolvedVideoFile = videoFile
+            ?: aviMap.values.firstOrNull()
+            ?: videoMap.values.firstOrNull()
+            ?: bmpMap.values.firstOrNull { BmsDtxParser.isVideoExtension(it) }
+
+        val difficultyLabel = BmsDtxParser.resolveDifficultyLabel(
+            dtxLevel = dtxLevel,
+            title = resolvedTitle,
+            noteCount = timeline.notes.size,
+            durationMs = timeline.durationMs
+        )
 
         ParsedChartResult(
             format = ChartFileFormat.DTX,
             title = resolvedTitle,
             bpm = baseBpm,
             notes = timeline.notes,
-            durationMs = timeline.durationMs
+            durationMs = timeline.durationMs,
+            difficultyLabel = difficultyLabel,
+            bgmNotes = timeline.bgmNotes,
+            bgaEvents = timeline.bgaEvents,
+            bgaVideoFile = resolvedVideoFile,
+            staticBgaImage = resolvedStaticBga
         )
     }
 
@@ -370,8 +635,17 @@ private object ChartTimelineBuilder {
         val sound: String
     )
 
+    private data class BeatBgaEvent(
+        val beat: Double,
+        val layer: Int,
+        val mediaPath: String,
+        val type: BgaMediaType
+    )
+
     data class BuiltTimeline(
         val notes: List<ChartNoteEntry>,
+        val bgmNotes: List<ChartNoteEntry>,
+        val bgaEvents: List<BgaTimelineEvent>,
         val durationMs: Long
     )
 
@@ -381,6 +655,10 @@ private object ChartTimelineBuilder {
         rawEvents: List<GridEvent>,
         bpmMap: Map<String, Double>,
         wavMap: Map<String, String>,
+        bmpMap: Map<String, String>,
+        aviMap: Map<String, String>,
+        videoMap: Map<String, String>,
+        fallbackVideoFile: String?,
         channelMapper: (String) -> Int?
     ): BuiltTimeline {
         val maxMeasure = maxOf(
@@ -397,6 +675,8 @@ private object ChartTimelineBuilder {
 
         val tempoChanges = mutableListOf(BeatTempoChange(beat = 0.0, bpm = initialBpm.coerceAtLeast(20.0)))
         val beatNotes = mutableListOf<BeatNote>()
+        val beatBgmNotes = mutableListOf<BeatNote>()
+        val beatBgaEvents = mutableListOf<BeatBgaEvent>()
 
         for (ev in rawEvents) {
             val cleaned = ev.data.filter { !it.isWhitespace() }
@@ -409,8 +689,10 @@ private object ChartTimelineBuilder {
             val padLane = channelMapper(ev.channel)
             val isHexBpm = ev.channel == "03"
             val isExtBpm = ev.channel == "08"
+            val isBgm = ev.channel == "01"
+            val bgaLayer = mapBgaChannelToLayer(ev.channel)
 
-            if (padLane == null && !isHexBpm && !isExtBpm) continue
+            if (padLane == null && !isHexBpm && !isExtBpm && !isBgm && bgaLayer == null) continue
 
             for (i in 0 until objectCount) {
                 val token = cleaned.substring(i * 2, i * 2 + 2).uppercase()
@@ -430,6 +712,37 @@ private object ChartTimelineBuilder {
                             tempoChanges.add(BeatTempoChange(beat = beatPos, bpm = extBpm))
                         }
                     }
+                    isBgm -> {
+                        val sound = wavMap[token].orEmpty()
+                        if (sound.isNotEmpty()) {
+                            beatBgmNotes.add(BeatNote(beat = beatPos, lane = 0, sound = sound))
+                        }
+                    }
+                    bgaLayer != null -> {
+                        val mediaPath = resolveBgaToken(
+                            channel = ev.channel,
+                            token = token,
+                            bmpMap = bmpMap,
+                            aviMap = aviMap,
+                            videoMap = videoMap,
+                            fallbackVideoFile = fallbackVideoFile
+                        )
+                        if (!mediaPath.isNullOrEmpty()) {
+                            val type = if (ev.channel == "54" || BmsDtxParser.isVideoExtension(mediaPath)) {
+                                BgaMediaType.VIDEO
+                            } else {
+                                BgaMediaType.IMAGE
+                            }
+                            beatBgaEvents.add(
+                                BeatBgaEvent(
+                                    beat = beatPos,
+                                    layer = bgaLayer,
+                                    mediaPath = mediaPath,
+                                    type = type
+                                )
+                            )
+                        }
+                    }
                     padLane != null -> {
                         val sound = wavMap[token].orEmpty()
                         beatNotes.add(BeatNote(beat = beatPos, lane = padLane, sound = sound))
@@ -438,8 +751,13 @@ private object ChartTimelineBuilder {
             }
         }
 
-        if (beatNotes.isEmpty()) {
-            return BuiltTimeline(notes = emptyList(), durationMs = 0L)
+        if (beatNotes.isEmpty() && beatBgmNotes.isEmpty()) {
+            return BuiltTimeline(
+                notes = emptyList(),
+                bgmNotes = emptyList(),
+                bgaEvents = emptyList(),
+                durationMs = 0L
+            )
         }
 
         // Collapse duplicate tempo events at the same beat (keep latest) and sort by beat
@@ -488,7 +806,66 @@ private object ChartTimelineBuilder {
             }
             .sortedWith(compareBy<ChartNoteEntry> { it.timeMs }.thenBy { it.lane })
 
-        val durationMs = entries.maxOf { it.timeMs }
-        return BuiltTimeline(notes = entries, durationMs = durationMs)
+        val bgmEntries = beatBgmNotes
+            .map { note ->
+                ChartNoteEntry(
+                    timeMs = beatToMs(note.beat),
+                    lane = 0,
+                    sound = note.sound
+                )
+            }
+            .sortedBy { it.timeMs }
+
+        val bgaTimeline = beatBgaEvents
+            .map { ev ->
+                BgaTimelineEvent(
+                    timeMs = beatToMs(ev.beat),
+                    layer = ev.layer,
+                    mediaPath = ev.mediaPath,
+                    type = ev.type
+                )
+            }
+            .sortedWith(compareBy<BgaTimelineEvent> { it.timeMs }.thenBy { it.layer })
+
+        val durationMs = maxOf(
+            entries.maxOfOrNull { it.timeMs } ?: 0L,
+            bgmEntries.maxOfOrNull { it.timeMs } ?: 0L
+        )
+        return BuiltTimeline(
+            notes = entries,
+            bgmNotes = bgmEntries,
+            bgaEvents = bgaTimeline,
+            durationMs = durationMs
+        )
+    }
+
+    private fun mapBgaChannelToLayer(channel: String): Int? {
+        return when (channel) {
+            "54" -> -1 // Video channel (#AVIxx / #VIDEOxx / #VIDEOFILE)
+            "04" -> 0  // BGA Base
+            "07" -> 1  // BGA Layer 1
+            "55" -> 2  // DTX BGA Layer 2
+            "56" -> 3  // DTX BGA Layer 3
+            "57" -> 4  // DTX BGA Layer 4
+            "58" -> 5  // DTX BGA Layer 5
+            "59" -> 6  // DTX BGA Layer 6
+            "60" -> 7  // DTX BGA Layer 7
+            else -> null
+        }
+    }
+
+    private fun resolveBgaToken(
+        channel: String,
+        token: String,
+        bmpMap: Map<String, String>,
+        aviMap: Map<String, String>,
+        videoMap: Map<String, String>,
+        fallbackVideoFile: String?
+    ): String? {
+        return if (channel == "54") {
+            aviMap[token] ?: videoMap[token] ?: bmpMap[token] ?: fallbackVideoFile
+        } else {
+            bmpMap[token] ?: aviMap[token] ?: videoMap[token]
+        }
     }
 }

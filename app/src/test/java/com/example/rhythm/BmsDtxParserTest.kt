@@ -99,4 +99,69 @@ class BmsDtxParserTest {
         val emptyDtx = BmsDtxParser.parseByExtension("#TITLE Empty Track\n#BPM: 120", "empty.dtx")
         assertTrue(emptyDtx.isFailure)
     }
+
+    @Test
+    fun `parses BMS BGM channel 01, BGA layers, video headers, and Korean difficulty`() {
+        val bms = """
+            #TITLE Starlight [ANOTHER]
+            #BPM 120
+            #DIFFICULTY 4
+            #WAV01 bgm_main.ogg
+            #WAV02 kick.wav
+            #BMP01 bg_base.png
+            #BMP02 bg_overlay.png
+            #VIDEOFILE intro.mp4
+            #00101:01000000
+            #00104:01000000
+            #00107:00020000
+            #00116:02000200
+        """.trimIndent()
+
+        val parsed = BmsDtxParser.parseByExtension(bms, "starlight.bme").getOrThrow()
+        assertEquals("고급", parsed.difficultyLabel)
+        assertEquals(1, parsed.bgmNotes.size)
+        assertEquals("bgm_main.ogg", parsed.bgmNotes[0].sound)
+        assertEquals(2000L, parsed.bgmNotes[0].timeMs)
+        assertEquals("intro.mp4", parsed.bgaVideoFile)
+        assertEquals("bg_base.png", parsed.staticBgaImage)
+        assertEquals(2, parsed.bgaEvents.size)
+        assertEquals(0, parsed.bgaEvents[0].layer)
+        assertEquals("bg_base.png", parsed.bgaEvents[0].mediaPath)
+        assertEquals(1, parsed.bgaEvents[1].layer)
+        assertEquals("bg_overlay.png", parsed.bgaEvents[1].mediaPath)
+    }
+
+    @Test
+    fun `parses DTX BGM channel 01, multi-layer BGA 04 07 55-60, AVI VIDEO, and DLEVEL`() {
+        val dtx = """
+            #TITLE: DTX Neon Stage
+            #BPM: 120
+            #DLEVEL: 25
+            #WAV01: backing.mp3
+            #WAV02: snare.wav
+            #BMP01: layer_base.bmp
+            #BMP02: layer_top.png
+            #BMP03: layer_55.png
+            #BMP04: layer_60.png
+            #AVI01: stage_mv.avi
+            #00001:0100
+            #00004:0100
+            #00007:0200
+            #00054:0100
+            #00055:0300
+            #00060:0400
+            #00012:0200
+        """.trimIndent()
+
+        val parsed = BmsDtxParser.parseByExtension(dtx, "neon.dtx").getOrThrow()
+        assertEquals("초급", parsed.difficultyLabel)
+        assertEquals(1, parsed.bgmNotes.size)
+        assertEquals("backing.mp3", parsed.bgmNotes[0].sound)
+        assertEquals("stage_mv.avi", parsed.bgaVideoFile)
+        assertEquals(5, parsed.bgaEvents.size)
+        assertEquals(listOf(-1, 0, 1, 2, 7), parsed.bgaEvents.map { it.layer })
+        assertEquals(BgaMediaType.VIDEO, parsed.bgaEvents.first { it.layer == -1 }.type)
+        assertEquals("layer_55.png", parsed.bgaEvents.first { it.layer == 2 }.mediaPath)
+        assertEquals("layer_60.png", parsed.bgaEvents.first { it.layer == 7 }.mediaPath)
+    }
 }
