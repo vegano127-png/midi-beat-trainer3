@@ -27,14 +27,14 @@ class CustomChartJudgeTest {
         assertEquals("kick_heavy.wav", visible[0].soundName)
         assertEquals(0, visible[0].padIndex)
 
-        // Manual hit at 1020ms (+20ms -> PERFECT)
-        val hit1 = engine.registerHitMs(padIndex = 0, currentTimeMs = 1020.0)
+        // Manual hit at 1095ms (+95ms -> PERFECT under doubled 110ms PERFECT window)
+        val hit1 = engine.registerHitMs(padIndex = 0, currentTimeMs = 1095.0)
         assertNotNull(hit1)
         assertEquals(JudgmentType.PERFECT, hit1?.type)
         assertEquals("kick_heavy.wav", hit1?.soundName)
 
-        // Manual hit at 1590ms (+90ms -> GOOD)
-        val hit2 = engine.registerHitMs(padIndex = 2, currentTimeMs = 1590.0)
+        // Manual hit at 1640ms (+140ms -> GOOD, between 110ms and 170ms)
+        val hit2 = engine.registerHitMs(padIndex = 2, currentTimeMs = 1640.0)
         assertNotNull(hit2)
         assertEquals(JudgmentType.GOOD, hit2?.type)
         assertEquals("snare_tight.wav", hit2?.soundName)

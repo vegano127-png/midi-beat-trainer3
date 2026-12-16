@@ -28,9 +28,9 @@ data class ChartStepResult(
  */
 class RhythmJudgeEngine(
     initialLookaheadMs: Double = 1750.0,
-    initialPerfectWindowMs: Double = 55.0,
-    initialGoodWindowMs: Double = 125.0,
-    initialEarlyMissWindowMs: Double = 195.0
+    initialPerfectWindowMs: Double = 110.0,
+    initialGoodWindowMs: Double = 170.0,
+    initialEarlyMissWindowMs: Double = 240.0
 ) {
     private data class TrackedNote(
         val id: Long,
@@ -61,6 +61,8 @@ class RhythmJudgeEngine(
     private val defaultPadSounds = mutableMapOf<Int, String>()
 
     var stats: ScoreStats = ScoreStats()
+        private set
+    var perfectStreak: Int = 0
         private set
 
     fun setLookaheadMs(ms: Double) {
@@ -98,6 +100,7 @@ class RhythmJudgeEngine(
         trackedNotes.clear()
         spawnedUpToCycle = -1
         stats = ScoreStats()
+        perfectStreak = 0
 
         if (isCustomMode) {
             val chart = customChart ?: return
@@ -158,7 +161,9 @@ class RhythmJudgeEngine(
                         id = nextJudgmentId++,
                         type = JudgmentType.MISS,
                         deltaMs = null,
-                        padIndex = note.padIndex
+                        padIndex = note.padIndex,
+                        combo = stats.combo,
+                        perfectStreak = perfectStreak
                     )
                 )
                 iterator.remove()
@@ -201,7 +206,9 @@ class RhythmJudgeEngine(
             id = nextJudgmentId++,
             type = judgmentType,
             deltaMs = bestSignedDelta.toInt(),
-            padIndex = padIndex
+            padIndex = padIndex,
+            combo = stats.combo,
+            perfectStreak = perfectStreak
         )
     }
 
@@ -274,7 +281,9 @@ class RhythmJudgeEngine(
                     type = JudgmentType.PERFECT,
                     deltaMs = 0,
                     padIndex = note.padIndex,
-                    soundName = note.soundName
+                    soundName = note.soundName,
+                    combo = stats.combo,
+                    perfectStreak = perfectStreak
                 )
                 autoTriggered.add(
                     AutoTriggeredNote(
@@ -293,7 +302,9 @@ class RhythmJudgeEngine(
                         type = JudgmentType.MISS,
                         deltaMs = null,
                         padIndex = note.padIndex,
-                        soundName = note.soundName
+                        soundName = note.soundName,
+                        combo = stats.combo,
+                        perfectStreak = perfectStreak
                     )
                 )
             }
@@ -338,7 +349,9 @@ class RhythmJudgeEngine(
             type = judgmentType,
             deltaMs = bestSignedDelta.toInt(),
             padIndex = padIndex,
-            soundName = target.soundName
+            soundName = target.soundName,
+            combo = stats.combo,
+            perfectStreak = perfectStreak
         )
     }
 
@@ -422,6 +435,7 @@ class RhythmJudgeEngine(
     private fun recordJudgment(current: ScoreStats, type: JudgmentType): ScoreStats {
         return when (type) {
             JudgmentType.PERFECT -> {
+                perfectStreak++
                 val newCombo = current.combo + 1
                 current.copy(
                     score = current.score + type.points,
@@ -431,6 +445,7 @@ class RhythmJudgeEngine(
                 )
             }
             JudgmentType.GOOD -> {
+                perfectStreak = 0
                 val newCombo = current.combo + 1
                 current.copy(
                     score = current.score + type.points,
@@ -440,6 +455,7 @@ class RhythmJudgeEngine(
                 )
             }
             JudgmentType.MISS -> {
+                perfectStreak = 0
                 current.copy(
                     combo = 0,
                     missCount = current.missCount + 1

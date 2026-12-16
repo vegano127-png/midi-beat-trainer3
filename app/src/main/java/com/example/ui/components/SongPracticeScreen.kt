@@ -119,6 +119,7 @@ fun SongPracticeScreen(
                 chartDurationMs = uiState.chartDurationMs,
                 fallingNotes = uiState.fallingNotes,
                 lastJudgment = uiState.lastJudgment,
+                padStates = uiState.padStates,
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
@@ -162,6 +163,7 @@ fun SongPracticeScreen(
                 chartDurationMs = uiState.chartDurationMs,
                 fallingNotes = uiState.fallingNotes,
                 lastJudgment = uiState.lastJudgment,
+                padStates = uiState.padStates,
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(0.60f)

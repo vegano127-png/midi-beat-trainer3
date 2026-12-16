@@ -32,7 +32,9 @@ import com.example.rhythm.DrumPattern
 import com.example.rhythm.DrumTrainerUiState
 import com.example.rhythm.ImportedChartOutcome
 import com.example.rhythm.IndexedAudioFolder
+import com.example.rhythm.JudgmentFeedback
 import com.example.rhythm.JudgmentPreset
+import com.example.rhythm.JudgmentType
 import com.example.rhythm.JudgmentWindows
 import com.example.rhythm.MidiMapPreset
 import com.example.rhythm.PadVisualState
@@ -72,13 +74,23 @@ class TrainerViewModel(
     private var padNoteMap: MutableMap<Int, Int> =
         DrumPadCatalog.defaultNoteMap(MidiMapPreset.MPC_STANDARD).toMutableMap()
 
-    // padIndex -> intensity (on-screen hit flash)
-    private val activePadHighlights = mutableMapOf<Int, Float>()
+    private data class PadHighlightEntry(
+        val intensity: Float,
+        val judgmentType: JudgmentType? = null,
+        val combo: Int = 0,
+        val burstId: Long = 0L
+    )
+
+    // padIndex -> visual highlight & judgment burst state (on-screen pad flash)
+    private val activePadHighlights = mutableMapOf<Int, PadHighlightEntry>()
     private val padDecayJobs = mutableMapOf<Int, Job>()
+    private var nextPadBurstId: Long = 1L
 
     // Hardware JP-1 RGB LED state tracking to avoid redundant MIDI output traffic
     private val currentHardwareLedColors = Array(16) { PadLedColor.OFF }
     private val padLedHoldOffUntilNano = LongArray(16)
+    private val ledBlinkJobs = mutableMapOf<Int, Job>()
+    private var hardwareDeviceConnectedWithOutput: Boolean = false
 
     // Synchronized Audio Clock anchors
     private var segmentStartAudioNs: Long = 0L
@@ -131,7 +143,13 @@ class TrainerViewModel(
 
         viewModelScope.launch {
             midiInput.status.collect { status ->
+                val isReadyOut = status.devices.any { it.isConnected && it.isOutputReady }
+                val shouldSyncNow = !hardwareDeviceConnectedWithOutput && isReadyOut && _uiState.value.isHardwareLedEnabled
+                hardwareDeviceConnectedWithOutput = isReadyOut
                 _uiState.update { it.copy(midiStatus = status) }
+                if (shouldSyncNow) {
+                    syncAllPadBaseColors(force = true)
+                }
             }
         }
 
@@ -207,7 +225,7 @@ class TrainerViewModel(
         if (_uiState.value.isPlaying) return
         judgeEngine.reset()
         soundEngine.clearScheduledAudio()
-        clearAllHardwareLeds()
+        restoreIdleHardwareLeds()
 
         val customMode = _uiState.value.isCustomChartMode
         val startAudioNs = soundEngine.currentAudioTimeNanos(nanoTimeProvider())
@@ -344,21 +362,20 @@ class TrainerViewModel(
                     )
 
                     stepResult.expiredMisses.forEach { miss ->
-                        turnOffPadLedAfterJudgment(miss.padIndex)
+                        highlightPad(miss.padIndex, 0.5f, judgment = miss)
                     }
                     stepResult.autoTriggered.forEach { auto ->
-                        highlightPad(auto.padIndex, 0.9f)
+                        highlightPad(auto.padIndex, 0.95f, judgment = auto.feedback)
                         if (!auto.wasAudioPreScheduled) {
                             playNoteOrFallback(auto.padIndex, auto.soundName, velocity = 112)
                         }
-                        turnOffPadLedAfterJudgment(auto.padIndex)
                     }
 
                     val activeLeadPads = judgeEngine.padsWithinLeadTimeMs(
                         currentTimeMs = currentTimeMs,
                         leadWindowMs = HARDWARE_LED_LEAD_MS
                     )
-                    syncHardwareTimelineLeds(activeLeadPads)
+                    syncHardwareTimelineLeds(activeLeadPads, highlightCueAsWhite = false)
 
                     val visibleNotes = judgeEngine.visibleFallingNotesMs(currentTimeMs)
                     val latestFeedback = stepResult.autoTriggered.lastOrNull()?.feedback
@@ -386,7 +403,7 @@ class TrainerViewModel(
                 } else {
                     val expiredMisses = judgeEngine.update(currentBeat, bpm)
                     expiredMisses.forEach { miss ->
-                        turnOffPadLedAfterJudgment(miss.padIndex)
+                        highlightPad(miss.padIndex, 0.5f, judgment = miss)
                     }
 
                     val activeLeadPads = judgeEngine.padsWithinLeadTime(
@@ -394,7 +411,7 @@ class TrainerViewModel(
                         bpm = bpm,
                         leadWindowMs = HARDWARE_LED_LEAD_MS
                     )
-                    syncHardwareTimelineLeds(activeLeadPads)
+                    syncHardwareTimelineLeds(activeLeadPads, highlightCueAsWhite = false)
 
                     val visibleNotes = judgeEngine.visibleFallingNotes(currentBeat, bpm)
                     val latestMiss = expiredMisses.lastOrNull()
@@ -420,10 +437,13 @@ class TrainerViewModel(
         playbackJob?.cancel()
         playbackJob = null
         soundEngine.clearScheduledAudio()
+        activePadHighlights.clear()
+        padDecayJobs.values.forEach { it.cancel() }
+        padDecayJobs.clear()
         if (resetStats) {
             judgeEngine.reset()
         }
-        clearAllHardwareLeds()
+        restoreIdleHardwareLeds()
         val idleBga = resolveActiveBgaAtTime(0.0)
         _uiState.update {
             it.copy(
@@ -551,6 +571,8 @@ class TrainerViewModel(
     }
 
     fun clearAllHardwareLeds() {
+        ledBlinkJobs.values.forEach { it.cancel() }
+        ledBlinkJobs.clear()
         for (padIndex in 0 until 16) {
             padLedHoldOffUntilNano[padIndex] = 0L
             if (currentHardwareLedColors[padIndex] != PadLedColor.OFF) {
@@ -559,9 +581,33 @@ class TrainerViewModel(
         }
     }
 
+    private fun syncAllPadBaseColors(force: Boolean = false) {
+        if (!_uiState.value.isHardwareLedEnabled) return
+        for (padIndex in 0 until 16) {
+            padLedHoldOffUntilNano[padIndex] = 0L
+            val target = PadLedColor.forPad(padIndex)
+            if (force || currentHardwareLedColors[padIndex] != target) {
+                sendPadLedInternal(padIndex, target)
+            }
+        }
+    }
+
+    private fun restoreIdleHardwareLeds() {
+        if (_uiState.value.isHardwareLedEnabled && hardwareDeviceConnectedWithOutput) {
+            ledBlinkJobs.values.forEach { it.cancel() }
+            ledBlinkJobs.clear()
+            syncAllPadBaseColors(force = false)
+        } else {
+            clearAllHardwareLeds()
+        }
+    }
+
     fun setLedMode(mode: MidiLedMode) {
         clearAllHardwareLeds()
         _uiState.update { it.copy(ledMode = mode) }
+        if (hardwareDeviceConnectedWithOutput && _uiState.value.isHardwareLedEnabled) {
+            syncAllPadBaseColors(force = true)
+        }
     }
 
     fun adjustLedChannel(delta: Int) {
@@ -570,37 +616,128 @@ class TrainerViewModel(
             val next = (current.ledChannel + delta).coerceIn(0, 15)
             current.copy(ledChannel = next)
         }
+        if (hardwareDeviceConnectedWithOutput && _uiState.value.isHardwareLedEnabled) {
+            syncAllPadBaseColors(force = true)
+        }
     }
 
     fun toggleHardwareLedEnabled() {
         val next = !_uiState.value.isHardwareLedEnabled
         _uiState.update { it.copy(isHardwareLedEnabled = next) }
-        if (!next) {
+        if (next) {
+            if (hardwareDeviceConnectedWithOutput) {
+                syncAllPadBaseColors(force = true)
+            }
+        } else {
             clearAllHardwareLeds()
         }
     }
 
     private fun turnOffPadLedAfterJudgment(padIndex: Int) {
         if (padIndex !in 0..15) return
-        padLedHoldOffUntilNano[padIndex] = nanoTimeProvider() + POST_JUDGMENT_BLINK_NS
-        if (currentHardwareLedColors[padIndex] != PadLedColor.OFF) {
-            sendPadLedInternal(padIndex, PadLedColor.OFF)
+        val now = nanoTimeProvider()
+        if (hardwareDeviceConnectedWithOutput && _uiState.value.isHardwareLedEnabled) {
+            if (now >= padLedHoldOffUntilNano[padIndex]) {
+                val base = PadLedColor.forPad(padIndex)
+                if (currentHardwareLedColors[padIndex] != base) {
+                    sendPadLedInternal(padIndex, base)
+                }
+            }
+        } else {
+            padLedHoldOffUntilNano[padIndex] = now + POST_JUDGMENT_BLINK_NS
+            if (currentHardwareLedColors[padIndex] != PadLedColor.OFF) {
+                sendPadLedInternal(padIndex, PadLedColor.OFF)
+            }
         }
     }
 
-    private fun syncHardwareTimelineLeds(activeLeadPads: Set<Int>) {
+    private fun syncHardwareTimelineLeds(
+        activeLeadPads: Set<Int>,
+        highlightCueAsWhite: Boolean = false
+    ) {
         if (!_uiState.value.isHardwareLedEnabled) return
         val now = nanoTimeProvider()
         for (pad in DrumPadCatalog.pads) {
             val padIndex = pad.index
             val isHeldOff = now < padLedHoldOffUntilNano[padIndex]
-            val targetColor = if (padIndex in activeLeadPads && !isHeldOff) {
-                PadLedColor.forCategory(pad.category)
+            if (isHeldOff) continue
+
+            val targetColor = if (hardwareDeviceConnectedWithOutput) {
+                if (highlightCueAsWhite && padIndex in activeLeadPads) {
+                    PadLedColor.WHITE
+                } else {
+                    PadLedColor.forPad(padIndex)
+                }
             } else {
-                PadLedColor.OFF
+                if (padIndex in activeLeadPads) PadLedColor.forPad(padIndex) else PadLedColor.OFF
             }
             if (currentHardwareLedColors[padIndex] != targetColor) {
                 sendPadLedInternal(padIndex, targetColor)
+            }
+        }
+    }
+
+    private fun flashPadLedOnHit(
+        padIndex: Int,
+        flashColor: PadLedColor = PadLedColor.WHITE,
+        durationMs: Long = HIT_BLINK_DURATION_MS
+    ) {
+        if (padIndex !in 0..15) return
+        if (!_uiState.value.isHardwareLedEnabled || !hardwareDeviceConnectedWithOutput) return
+        val now = nanoTimeProvider()
+        padLedHoldOffUntilNano[padIndex] = now + (durationMs + 15L) * 1_000_000L
+        if (currentHardwareLedColors[padIndex] != flashColor) {
+            sendPadLedInternal(padIndex, flashColor)
+        }
+        ledBlinkJobs[padIndex]?.cancel()
+        ledBlinkJobs[padIndex] = viewModelScope.launch {
+            delay(durationMs)
+            if (_uiState.value.isHardwareLedEnabled && hardwareDeviceConnectedWithOutput) {
+                val baseColor = PadLedColor.forPad(padIndex)
+                if (currentHardwareLedColors[padIndex] != baseColor) {
+                    sendPadLedInternal(padIndex, baseColor)
+                }
+            }
+        }
+    }
+
+    private fun flashPerfectArcadeLed(padIndex: Int, streak: Int) {
+        if (padIndex !in 0..15) return
+        if (!_uiState.value.isHardwareLedEnabled || !hardwareDeviceConnectedWithOutput) return
+        if (streak < 2) {
+            flashPadLedOnHit(
+                padIndex = padIndex,
+                flashColor = PadLedColor.WHITE,
+                durationMs = PERFECT_LED_FLASH_MS
+            )
+            return
+        }
+
+        val steps = if (streak >= 4) {
+            listOf(PadLedColor.WHITE, PadLedColor.CYAN, PadLedColor.PAD_GOLD)
+        } else {
+            listOf(PadLedColor.WHITE, PadLedColor.CYAN)
+        }
+        val stepMs = 34L
+        val totalMs = steps.size * stepMs
+        val now = nanoTimeProvider()
+        padLedHoldOffUntilNano[padIndex] = now + (totalMs + 20L) * 1_000_000L
+
+        sendPadLedInternal(padIndex, steps.first())
+        ledBlinkJobs[padIndex]?.cancel()
+        ledBlinkJobs[padIndex] = viewModelScope.launch {
+            for (i in 1 until steps.size) {
+                delay(stepMs)
+                if (_uiState.value.isHardwareLedEnabled && hardwareDeviceConnectedWithOutput) {
+                    sendPadLedInternal(padIndex, steps[i])
+                }
+            }
+            delay(stepMs)
+            if (_uiState.value.isHardwareLedEnabled && hardwareDeviceConnectedWithOutput) {
+                val baseColor = PadLedColor.forPad(padIndex)
+                if (currentHardwareLedColors[padIndex] != baseColor) {
+                    sendPadLedInternal(padIndex, baseColor)
+                }
             }
         }
     }
@@ -1438,7 +1575,7 @@ class TrainerViewModel(
         val mission = _uiState.value.midiLearning.selectedMission
         missionJob?.cancel()
         soundEngine.clearScheduledAudio()
-        clearAllHardwareLeds()
+        restoreIdleHardwareLeds()
 
         val startAudioNs = soundEngine.currentAudioTimeNanos(nanoTimeProvider())
         missionStartAudioNs = startAudioNs
@@ -1446,7 +1583,7 @@ class TrainerViewModel(
         lastMissionWholeBeat = -1
 
         val eval = missionJudge.startMission(mission)
-        syncHardwareTimelineLeds(eval.nextExpectedPads)
+        syncHardwareTimelineLeds(eval.nextExpectedPads, highlightCueAsWhite = true)
 
         _uiState.update { current ->
             current.copy(
@@ -1504,7 +1641,7 @@ class TrainerViewModel(
         missionJob?.cancel()
         missionJob = null
         soundEngine.clearScheduledAudio()
-        clearAllHardwareLeds()
+        restoreIdleHardwareLeds()
         val idle = missionJudge.stopMission()
         _uiState.update { current ->
             current.copy(
@@ -1526,6 +1663,9 @@ class TrainerViewModel(
                 padStates = buildPadStates(it.fallingNotes)
             )
         }
+        if (hardwareDeviceConnectedWithOutput && _uiState.value.isHardwareLedEnabled) {
+            syncAllPadBaseColors(force = true)
+        }
     }
 
     fun startMidiLearn(padIndex: Int?) {
@@ -1546,7 +1686,6 @@ class TrainerViewModel(
     ) {
         if (padIndex !in 0..15) return
         val intensity = (velocity / 127f).coerceIn(0.25f, 1.0f)
-        highlightPad(padIndex, intensity)
 
         val nowNs = nanoTimeProvider()
         val safeTimestampNs = if (abs(nowNs - eventTimestampNanos) <= 500_000_000L) {
@@ -1557,6 +1696,7 @@ class TrainerViewModel(
         val hitAudioNs = soundEngine.currentAudioTimeNanos(safeTimestampNs)
 
         if (_uiState.value.appMode == AppPracticeMode.MIDI_LEARNING) {
+            highlightPad(padIndex, intensity)
             soundEngine.playPad(padIndex, velocity)
             val learnState = _uiState.value.midiLearning
             if (learnState.activeSubTab == MidiLearnSubTab.MISSIONS && learnState.evaluation.isRunning) {
@@ -1571,9 +1711,9 @@ class TrainerViewModel(
                     prevState = learnState.evaluation
                 )
                 if (nextEval.isRunning) {
-                    syncHardwareTimelineLeds(nextEval.nextExpectedPads)
+                    syncHardwareTimelineLeds(nextEval.nextExpectedPads, highlightCueAsWhite = true)
                 } else {
-                    clearAllHardwareLeds()
+                    restoreIdleHardwareLeds()
                     if (nextEval.isCompleted) {
                         missionJob?.cancel()
                         missionJob = null
@@ -1612,8 +1752,11 @@ class TrainerViewModel(
                 ?: judgeEngine.resolveSoundForPad(padIndex, hitTimeMs)
             playNoteOrFallback(padIndex, soundToPlay, velocity)
 
+            highlightPad(padIndex, intensity, judgment = feedback)
             if (feedback != null) {
-                turnOffPadLedAfterJudgment(padIndex)
+                if (feedback.type == JudgmentType.GOOD) {
+                    turnOffPadLedAfterJudgment(padIndex)
+                }
                 _uiState.update { current ->
                     current.copy(
                         lastJudgment = feedback,
@@ -1633,8 +1776,11 @@ class TrainerViewModel(
                     currentBeat = hitBeat,
                     bpm = bpm
                 )
+                highlightPad(padIndex, intensity, judgment = feedback)
                 if (feedback != null) {
-                    turnOffPadLedAfterJudgment(padIndex)
+                    if (feedback.type == JudgmentType.GOOD) {
+                        turnOffPadLedAfterJudgment(padIndex)
+                    }
                     _uiState.update { current ->
                         current.copy(
                             lastJudgment = feedback,
@@ -1643,6 +1789,8 @@ class TrainerViewModel(
                         )
                     }
                 }
+            } else {
+                highlightPad(padIndex, intensity)
             }
         }
     }
@@ -1663,12 +1811,16 @@ class TrainerViewModel(
 
         val learningIndex = _uiState.value.learningPadIndex
         if (learningIndex != null) {
+            clearAllHardwareLeds()
             padNoteMap[learningIndex] = event.note
             _uiState.update {
                 it.copy(
                     learningPadIndex = null,
                     padStates = buildPadStates(it.fallingNotes)
                 )
+            }
+            if (hardwareDeviceConnectedWithOutput && _uiState.value.isHardwareLedEnabled) {
+                syncAllPadBaseColors(force = true)
             }
             onPadPressed(learningIndex, event.velocity, event.timestampNanos)
             return
@@ -1695,14 +1847,68 @@ class TrainerViewModel(
         }
     }
 
-    private fun highlightPad(padIndex: Int, intensity: Float) {
-        activePadHighlights[padIndex] = intensity
+    private fun highlightPad(
+        padIndex: Int,
+        intensity: Float,
+        judgment: JudgmentFeedback? = null
+    ) {
+        val (decayMs, entry) = when (judgment?.type) {
+            JudgmentType.PERFECT -> {
+                flashPerfectArcadeLed(
+                    padIndex = padIndex,
+                    streak = judgment.perfectStreak
+                )
+                val boosted = (0.85f + (judgment.perfectStreak - 1).coerceAtLeast(0) * 0.04f).coerceIn(0.85f, 1.0f)
+                220L to PadHighlightEntry(
+                    intensity = boosted,
+                    judgmentType = JudgmentType.PERFECT,
+                    combo = judgment.perfectStreak,
+                    burstId = nextPadBurstId++
+                )
+            }
+            JudgmentType.GOOD -> {
+                130L to PadHighlightEntry(
+                    intensity = (intensity * 0.6f).coerceIn(0.25f, 0.65f),
+                    judgmentType = JudgmentType.GOOD,
+                    combo = judgment.combo,
+                    burstId = nextPadBurstId++
+                )
+            }
+            JudgmentType.MISS -> {
+                flashPadLedOnHit(
+                    padIndex = padIndex,
+                    flashColor = PadLedColor.OFF,
+                    durationMs = MISS_LED_DIM_MS
+                )
+                180L to PadHighlightEntry(
+                    intensity = 0.45f,
+                    judgmentType = JudgmentType.MISS,
+                    combo = 0,
+                    burstId = nextPadBurstId++
+                )
+            }
+            null -> {
+                flashPadLedOnHit(
+                    padIndex = padIndex,
+                    flashColor = PadLedColor.WHITE,
+                    durationMs = HIT_BLINK_DURATION_MS
+                )
+                140L to PadHighlightEntry(
+                    intensity = intensity,
+                    judgmentType = null,
+                    combo = 0,
+                    burstId = 0L
+                )
+            }
+        }
+
+        activePadHighlights[padIndex] = entry
         _uiState.update { current ->
             current.copy(padStates = buildPadStates(current.fallingNotes))
         }
         padDecayJobs[padIndex]?.cancel()
         padDecayJobs[padIndex] = viewModelScope.launch {
-            delay(140L)
+            delay(decayMs)
             activePadHighlights.remove(padIndex)
             _uiState.update { current ->
                 current.copy(padStates = buildPadStates(current.fallingNotes))
@@ -1718,12 +1924,15 @@ class TrainerViewModel(
             .toSet()
 
         return DrumPadCatalog.pads.associate { pad ->
-            val intensity = activePadHighlights[pad.index]
+            val highlight = activePadHighlights[pad.index]
             pad.index to PadVisualState(
-                isLit = intensity != null,
-                intensity = intensity ?: 0f,
+                isLit = highlight != null,
+                intensity = highlight?.intensity ?: 0f,
                 isUpcomingCue = pad.index in cuePads,
-                assignedMidiNote = padNoteMap[pad.index] ?: pad.defaultMidiNote
+                assignedMidiNote = padNoteMap[pad.index] ?: pad.defaultMidiNote,
+                lastJudgmentType = highlight?.judgmentType,
+                flashCombo = highlight?.combo ?: 0,
+                flashBurstId = highlight?.burstId ?: 0L
             )
         }
     }
@@ -1764,5 +1973,8 @@ class TrainerViewModel(
         private const val CUSTOM_COUNT_IN_MS = 1800L
         private const val AUDIO_SCHEDULE_HORIZON_MS = 140.0
         private const val POST_JUDGMENT_BLINK_NS = 35_000_000L
+        private const val HIT_BLINK_DURATION_MS = 75L
+        private const val PERFECT_LED_FLASH_MS = 85L
+        private const val MISS_LED_DIM_MS = 80L
     }
 }

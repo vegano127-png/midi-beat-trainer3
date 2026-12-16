@@ -5,18 +5,18 @@ import android.graphics.SurfaceTexture
 import android.media.MediaPlayer
 import android.view.Surface
 import android.view.TextureView
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationVector1D
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -30,8 +30,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -43,8 +45,11 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -60,6 +65,7 @@ import com.example.rhythm.ActiveFallingNote
 import com.example.rhythm.DrumPadCatalog
 import com.example.rhythm.JudgmentFeedback
 import com.example.rhythm.JudgmentType
+import com.example.rhythm.PadVisualState
 import com.example.ui.theme.LedAmber
 import com.example.ui.theme.LedCoral
 import com.example.ui.theme.LedCyan
@@ -70,15 +76,13 @@ import com.example.ui.theme.StudioPanel
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.roundToInt
-
-private val HighContrastColumnColors = listOf(
-    Color(0xFFFFFFFF), // Column 0: Crisp White
-    Color(0xFF00F0FF), // Column 1: Electric Cyan
-    Color(0xFFFFE600), // Column 2: Vivid Yellow
-    Color(0xFF7BFF4F)  // Column 3: Neon Lime
-)
+import kotlin.math.sin
 
 @Composable
 fun RhythmHighway(
@@ -90,6 +94,7 @@ fun RhythmHighway(
     chartDurationMs: Long,
     fallingNotes: List<ActiveFallingNote>,
     lastJudgment: JudgmentFeedback?,
+    padStates: Map<Int, PadVisualState> = emptyMap(),
     hasBgmNotes: Boolean = false,
     isBgaEnabled: Boolean = true,
     bgaBrightness: Float = 0.5f,
@@ -99,6 +104,77 @@ fun RhythmHighway(
 ) {
     val hitLineFraction = 0.80f
     val showBgaLayer = isCustomChartMode && isBgaEnabled && (activeBgaImages.isNotEmpty() || activeBgaVideoPath != null)
+
+    val burstScope = rememberCoroutineScope()
+    val activeLaneBursts = remember { mutableStateListOf<ActiveLaneBurst>() }
+    var activeBannerJudgment by remember { mutableStateOf<JudgmentFeedback?>(null) }
+    var showBanner by remember { mutableStateOf(false) }
+    val bannerPopScale = remember { Animatable(1f) }
+    val bannerAlpha = remember { Animatable(0f) }
+    val bannerSparkle = remember { Animatable(0f) }
+
+    LaunchedEffect(lastJudgment?.id) {
+        val feedback = lastJudgment
+        if (feedback == null) {
+            activeLaneBursts.clear()
+            activeBannerJudgment = null
+            showBanner = false
+            bannerAlpha.snapTo(0f)
+            bannerSparkle.snapTo(0f)
+            return@LaunchedEffect
+        }
+
+        activeBannerJudgment = feedback
+        showBanner = true
+
+        val laneBurst = ActiveLaneBurst(feedback = feedback, progress = Animatable(1f))
+        activeLaneBursts.add(laneBurst)
+        if (activeLaneBursts.size > 6) {
+            activeLaneBursts.removeAt(0)
+        }
+        burstScope.launch {
+            val burstDuration = when (feedback.type) {
+                JudgmentType.PERFECT -> 360
+                JudgmentType.GOOD -> 200
+                JudgmentType.MISS -> 260
+            }
+            laneBurst.progress.animateTo(0f, animationSpec = tween(durationMillis = burstDuration))
+            activeLaneBursts.remove(laneBurst)
+        }
+
+        bannerAlpha.snapTo(1f)
+        when (feedback.type) {
+            JudgmentType.PERFECT -> {
+                val streak = feedback.perfectStreak.coerceAtLeast(1)
+                val peakScale = (1.16f + (streak - 1).coerceAtMost(8) * 0.045f)
+                bannerSparkle.snapTo(1f)
+                launch {
+                    bannerSparkle.animateTo(0f, animationSpec = tween(durationMillis = 360))
+                }
+                bannerPopScale.snapTo(0.72f)
+                bannerPopScale.animateTo(peakScale, animationSpec = tween(durationMillis = 90))
+                bannerPopScale.animateTo(1.0f, animationSpec = tween(durationMillis = 130))
+                delay(240L)
+                bannerAlpha.animateTo(0f, animationSpec = tween(durationMillis = 200))
+            }
+            JudgmentType.GOOD -> {
+                bannerSparkle.snapTo(0f)
+                bannerPopScale.snapTo(0.92f)
+                bannerPopScale.animateTo(1.03f, animationSpec = tween(durationMillis = 85))
+                bannerPopScale.animateTo(1.0f, animationSpec = tween(durationMillis = 90))
+                delay(200L)
+                bannerAlpha.animateTo(0f, animationSpec = tween(durationMillis = 180))
+            }
+            JudgmentType.MISS -> {
+                bannerSparkle.snapTo(0f)
+                bannerPopScale.snapTo(0.95f)
+                bannerPopScale.animateTo(1.0f, animationSpec = tween(durationMillis = 95))
+                delay(220L)
+                bannerAlpha.animateTo(0f, animationSpec = tween(durationMillis = 200))
+            }
+        }
+        showBanner = false
+    }
 
     BoxWithConstraints(
         modifier = modifier
@@ -151,7 +227,30 @@ fun RhythmHighway(
             )
         }
 
-        // Lane dividers + high-visibility glowing hit-zone line & receptors
+        // Compute each column's judgment line colors dynamically from the closest approaching note(s),
+        // falling back to bottom-row pad colors (P1..P4) when idle.
+        val columnJudgmentColors: List<List<Color>> = remember(fallingNotes) {
+            (0..3).map { col ->
+                val notesInCol = fallingNotes
+                    .mapNotNull { n ->
+                        val spec = DrumPadCatalog.pads.getOrNull(n.padIndex)
+                        if (spec != null && spec.column == col) n to spec else null
+                    }
+                val closest = notesInCol.minByOrNull { abs(it.first.timeUntilHitMs) }
+                if (closest == null) {
+                    listOf(DrumPadCatalog.padColor(col))
+                } else {
+                    val closestTime = closest.first.timeUntilHitMs
+                    notesInCol
+                        .filter { abs(it.first.timeUntilHitMs - closestTime) <= 45.0 }
+                        .sortedBy { it.second.index }
+                        .map { it.second.accentColor }
+                        .distinct()
+                }
+            }
+        }
+
+        // Lane dividers + per-lane pad-colored judgment line & receptors
         Canvas(modifier = Modifier.fillMaxSize()) {
             val colW = size.width / 4f
             for (c in 1..3) {
@@ -165,52 +264,311 @@ fun RhythmHighway(
             }
 
             val hitY = size.height * hitLineFraction
-            drawRect(
-                brush = Brush.verticalGradient(
-                    colors = listOf(
-                        Color.Transparent,
-                        LedCyan.copy(alpha = 0.26f),
-                        Color.Transparent
-                    ),
-                    startY = hitY - 18.dp.toPx(),
-                    endY = hitY + 18.dp.toPx()
-                ),
-                topLeft = Offset(0f, hitY - 18.dp.toPx()),
-                size = Size(size.width, 36.dp.toPx())
-            )
+            val receptorH = 16.dp.toPx()
 
-            // Thick glowing cyan bar + crisp bright white core line
-            drawLine(
-                color = LedCyan,
-                start = Offset(6.dp.toPx(), hitY),
-                end = Offset(size.width - 6.dp.toPx(), hitY),
-                strokeWidth = 4.dp.toPx()
-            )
-            drawLine(
-                color = Color.White,
-                start = Offset(8.dp.toPx(), hitY),
-                end = Offset(size.width - 8.dp.toPx(), hitY),
-                strokeWidth = 1.6.dp.toPx()
-            )
+            // Beatmania IIDX style vertical Key Beams for pressed/lit pads per column
+            for (c in 0..3) {
+                val litPads = DrumPadCatalog.pads
+                    .filter { it.column == c }
+                    .mapNotNull { spec ->
+                        val st = padStates[spec.index]
+                        if (st != null && st.isLit) spec to st else null
+                    }
+                if (litPads.isNotEmpty()) {
+                    val colLeft = c * colW
+                    val bestPair = litPads.maxByOrNull { (_, st) ->
+                        when (st.lastJudgmentType) {
+                            JudgmentType.PERFECT -> 3
+                            JudgmentType.GOOD -> 2
+                            null -> 1
+                            JudgmentType.MISS -> 0
+                        }
+                    }!!
+                    val beamPad = bestPair.first
+                    val beamState = bestPair.second
+                    val beamColor = when (beamState.lastJudgmentType) {
+                        JudgmentType.PERFECT -> Color(0xFF00E5FF)
+                        JudgmentType.MISS -> Color(0xFF991B1B)
+                        else -> beamPad.accentColor
+                    }
+                    val beamTop = when (beamState.lastJudgmentType) {
+                        JudgmentType.PERFECT -> 0f
+                        JudgmentType.MISS -> hitY * 0.65f
+                        else -> hitY * 0.25f
+                    }
+                    val peakAlpha = when (beamState.lastJudgmentType) {
+                        JudgmentType.PERFECT -> 0.42f
+                        JudgmentType.MISS -> 0.20f
+                        else -> (0.22f + 0.14f * beamState.intensity).coerceAtMost(0.38f)
+                    }
+
+                    drawRect(
+                        brush = Brush.verticalGradient(
+                            colors = listOf(
+                                Color.Transparent,
+                                beamColor.copy(alpha = peakAlpha * 0.55f),
+                                beamColor.copy(alpha = peakAlpha),
+                                Color.White.copy(alpha = if (beamState.lastJudgmentType == JudgmentType.MISS) 0.08f else peakAlpha * 0.85f)
+                            ),
+                            startY = beamTop,
+                            endY = hitY
+                        ),
+                        topLeft = Offset(colLeft + 3.dp.toPx(), beamTop),
+                        size = Size(colW - 6.dp.toPx(), (hitY - beamTop).coerceAtLeast(1f))
+                    )
+                    // Crisp side laser rails for arcade key beam feel
+                    val railAlpha = if (beamState.lastJudgmentType == JudgmentType.MISS) 0.18f else 0.52f
+                    drawLine(
+                        brush = Brush.verticalGradient(
+                            colors = listOf(Color.Transparent, beamColor.copy(alpha = railAlpha)),
+                            startY = beamTop,
+                            endY = hitY
+                        ),
+                        start = Offset(colLeft + 3.dp.toPx(), beamTop),
+                        end = Offset(colLeft + 3.dp.toPx(), hitY),
+                        strokeWidth = 1.6.dp.toPx()
+                    )
+                    drawLine(
+                        brush = Brush.verticalGradient(
+                            colors = listOf(Color.Transparent, beamColor.copy(alpha = railAlpha)),
+                            startY = beamTop,
+                            endY = hitY
+                        ),
+                        start = Offset(colLeft + colW - 3.dp.toPx(), beamTop),
+                        end = Offset(colLeft + colW - 3.dp.toPx(), hitY),
+                        strokeWidth = 1.6.dp.toPx()
+                    )
+                }
+            }
 
             for (c in 0..3) {
-                val receptorW = colW - 14.dp.toPx()
-                val receptorH = 14.dp.toPx()
-                val left = c * colW + 7.dp.toPx()
-                val laneColor = HighContrastColumnColors[c % HighContrastColumnColors.size]
+                val colLeft = c * colW
+                val colors = columnJudgmentColors[c]
+                val primaryColor = colors.first()
+
+                // Per-lane soft judgment halo matching the active pad color
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        colors = listOf(
+                            Color.Transparent,
+                            primaryColor.copy(alpha = 0.28f),
+                            Color.Transparent
+                        ),
+                        startY = hitY - 20.dp.toPx(),
+                        endY = hitY + 20.dp.toPx()
+                    ),
+                    topLeft = Offset(colLeft, hitY - 20.dp.toPx()),
+                    size = Size(colW, 40.dp.toPx())
+                )
+
+                // Dark receptor backing
+                val receptorW = colW - 12.dp.toPx()
+                val receptorLeft = colLeft + 6.dp.toPx()
                 drawRoundRect(
-                    color = Color(0xFF0A0E16).copy(alpha = 0.72f),
-                    topLeft = Offset(left, hitY - receptorH / 2f),
+                    color = Color(0xFF0A0E16).copy(alpha = 0.78f),
+                    topLeft = Offset(receptorLeft, hitY - receptorH / 2f),
                     size = Size(receptorW, receptorH),
                     cornerRadius = CornerRadius(5.dp.toPx(), 5.dp.toPx())
                 )
+
+                // Thick per-lane judgment line matching the falling note pad color(s)
+                val segPad = 4.dp.toPx()
+                val usableW = colW - segPad * 2f
+                val segW = usableW / colors.size.coerceAtLeast(1)
+                colors.forEachIndexed { segIdx, lanePadColor ->
+                    val x0 = colLeft + segPad + segIdx * segW
+                    val x1 = x0 + segW
+                    drawLine(
+                        color = lanePadColor.copy(alpha = 0.36f),
+                        start = Offset(x0, hitY),
+                        end = Offset(x1, hitY),
+                        strokeWidth = 9.dp.toPx()
+                    )
+                    drawLine(
+                        color = lanePadColor,
+                        start = Offset(x0, hitY),
+                        end = Offset(x1, hitY),
+                        strokeWidth = 4.5.dp.toPx()
+                    )
+                }
+
+                // Receptor outline in active pad color
                 drawRoundRect(
-                    color = laneColor.copy(alpha = 0.85f),
-                    topLeft = Offset(left, hitY - receptorH / 2f),
+                    color = primaryColor.copy(alpha = 0.92f),
+                    topLeft = Offset(receptorLeft, hitY - receptorH / 2f),
                     size = Size(receptorW, receptorH),
                     cornerRadius = CornerRadius(5.dp.toPx(), 5.dp.toPx()),
-                    style = Stroke(width = 1.8.dp.toPx())
+                    style = Stroke(width = 2.dp.toPx())
                 )
+            }
+
+            // Judgment flash & combo-scaled sparkle bursts at the hit line
+            activeLaneBursts.forEach { burstEntry ->
+                val burstT = burstEntry.progress.value
+                if (burstT <= 0.01f) return@forEach
+                val feedback = burstEntry.feedback
+                val hitCol = DrumPadCatalog.pads.getOrNull(feedback.padIndex)?.column ?: (feedback.padIndex % 4)
+                val hitColLeft = hitCol * colW
+                val hitCenter = Offset(hitColLeft + colW / 2f, hitY)
+                val expand = 1f - burstT
+                val hitPadColor = DrumPadCatalog.padColor(feedback.padIndex)
+
+                when (feedback.type) {
+                    JudgmentType.PERFECT -> {
+                        val streak = feedback.perfectStreak.coerceAtLeast(1)
+                        val streakFactor = (1f + (streak - 1) * 0.16f).coerceIn(1f, 2.6f)
+                        val beamHeight = (64.dp.toPx() + 48.dp.toPx() * expand) * (0.80f + 0.35f * streakFactor)
+                        val strobeColor = when ((expand * 12f).toInt() % 3) {
+                            0 -> Color(0xFF00E5FF)
+                            1 -> Color.White
+                            else -> Color(0xFFFFE57F)
+                        }
+
+                        // Upward Beatmania-style Pika-Great laser beam flare above judgment line
+                        drawRect(
+                            brush = Brush.verticalGradient(
+                                colors = listOf(
+                                    Color.Transparent,
+                                    strobeColor.copy(alpha = (0.34f * burstT).coerceIn(0f, 1f)),
+                                    hitPadColor.copy(alpha = (0.45f * burstT).coerceIn(0f, 1f)),
+                                    Color.White.copy(alpha = (0.85f * burstT).coerceIn(0f, 1f)),
+                                    Color.Transparent
+                                ),
+                                startY = hitY - beamHeight,
+                                endY = hitY + 26.dp.toPx()
+                            ),
+                            topLeft = Offset(hitColLeft + 2.dp.toPx(), hitY - beamHeight),
+                            size = Size(colW - 4.dp.toPx(), beamHeight + 26.dp.toPx())
+                        )
+
+                        // Horizontal judgment line laser sweep (Beatmania arcade hit beam)
+                        val sweepSpread = (12.dp.toPx() + 20.dp.toPx() * expand) * streakFactor.coerceAtMost(1.8f)
+                        drawLine(
+                            color = strobeColor.copy(alpha = (0.92f * burstT).coerceIn(0f, 1f)),
+                            start = Offset((hitColLeft - sweepSpread).coerceAtLeast(0f), hitY),
+                            end = Offset((hitColLeft + colW + sweepSpread).coerceAtMost(size.width), hitY),
+                            strokeWidth = (9.dp.toPx() + 3.dp.toPx() * streakFactor) * burstT
+                        )
+                        drawLine(
+                            color = Color.White.copy(alpha = burstT.coerceIn(0f, 1f)),
+                            start = Offset(hitColLeft + 2.dp.toPx(), hitY),
+                            end = Offset(hitColLeft + colW - 2.dp.toPx(), hitY),
+                            strokeWidth = 5.dp.toPx() * burstT
+                        )
+
+                        // Radial starburst halo
+                        val haloRadius = (colW * 0.56f + colW * 0.44f * expand) * (0.82f + 0.28f * streakFactor)
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    Color.White.copy(alpha = (0.92f * burstT).coerceIn(0f, 1f)),
+                                    strobeColor.copy(alpha = (0.62f * burstT).coerceIn(0f, 1f)),
+                                    hitPadColor.copy(alpha = (0.35f * burstT).coerceIn(0f, 1f)),
+                                    Color.Transparent
+                                ),
+                                center = hitCenter,
+                                radius = haloRadius.coerceAtLeast(1f)
+                            ),
+                            radius = haloRadius,
+                            center = hitCenter
+                        )
+
+                        // Crisp expanding 4-point arcade diamond flare at hitCenter
+                        val diamondR = (colW * 0.30f + colW * 0.42f * expand) * (0.85f + 0.20f * streakFactor)
+                        val diamondPath = Path().apply {
+                            moveTo(hitCenter.x, hitCenter.y - diamondR * 1.15f)
+                            lineTo(hitCenter.x + diamondR * 0.28f, hitCenter.y - diamondR * 0.28f)
+                            lineTo(hitCenter.x + diamondR * 1.15f, hitCenter.y)
+                            lineTo(hitCenter.x + diamondR * 0.28f, hitCenter.y + diamondR * 0.28f)
+                            lineTo(hitCenter.x, hitCenter.y + diamondR * 1.15f)
+                            lineTo(hitCenter.x - diamondR * 0.28f, hitCenter.y + diamondR * 0.28f)
+                            lineTo(hitCenter.x - diamondR * 1.15f, hitCenter.y)
+                            lineTo(hitCenter.x - diamondR * 0.28f, hitCenter.y - diamondR * 0.28f)
+                            close()
+                        }
+                        drawPath(
+                            path = diamondPath,
+                            color = strobeColor.copy(alpha = (0.82f * burstT).coerceIn(0f, 1f))
+                        )
+
+                        // Expanding shockwave ring(s)
+                        val ringRadius = (12.dp.toPx() + colW * 0.64f * expand) * (0.80f + 0.22f * streakFactor)
+                        drawCircle(
+                            color = Color.White.copy(alpha = (0.90f * burstT).coerceIn(0f, 1f)),
+                            radius = ringRadius,
+                            center = hitCenter,
+                            style = Stroke(width = (3.dp.toPx() * burstT).coerceAtLeast(1f))
+                        )
+                        if (streak >= 2) {
+                            drawCircle(
+                                color = strobeColor.copy(alpha = (0.72f * burstT).coerceIn(0f, 1f)),
+                                radius = ringRadius * 1.28f,
+                                center = hitCenter,
+                                style = Stroke(width = (2.2.dp.toPx() * burstT).coerceAtLeast(1f))
+                            )
+                        }
+
+                        // Combo-scaled radial sparkle rays & star tips
+                        val rayCount = (8 + (streak - 1)).coerceIn(8, 16)
+                        val rayLen = (colW * 0.36f + colW * 0.40f * expand) * (0.76f + 0.25f * streakFactor)
+                        for (i in 0 until rayCount) {
+                            val angle = (2.0 * PI * i / rayCount) + expand * 0.65
+                            val cosA = cos(angle).toFloat()
+                            val sinA = sin(angle).toFloat()
+                            val p0 = Offset(hitCenter.x + cosA * 6.dp.toPx(), hitCenter.y + sinA * 6.dp.toPx())
+                            val p1 = Offset(hitCenter.x + cosA * rayLen, hitCenter.y + sinA * rayLen)
+                            drawLine(
+                                color = Color.White.copy(alpha = (0.92f * burstT).coerceIn(0f, 1f)),
+                                start = p0,
+                                end = p1,
+                                strokeWidth = (2.2.dp.toPx() * burstT).coerceAtLeast(1f)
+                            )
+                            val dotRadius = (2.4.dp.toPx() + 0.3.dp.toPx() * streak.coerceAtMost(8)) * burstT
+                            drawCircle(
+                                color = if (i % 2 == 0) strobeColor else Color.White,
+                                radius = dotRadius.coerceAtLeast(1f),
+                                center = p1,
+                                alpha = burstT.coerceIn(0f, 1f)
+                            )
+                        }
+                    }
+                    JudgmentType.GOOD -> {
+                        // Subtle weak light pulse for GOOD
+                        val glowRadius = colW * (0.42f + 0.14f * expand)
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    LedCyan.copy(alpha = 0.32f * burstT),
+                                    Color.Transparent
+                                ),
+                                center = hitCenter,
+                                radius = glowRadius.coerceAtLeast(1f)
+                            ),
+                            radius = glowRadius,
+                            center = hitCenter
+                        )
+                        drawLine(
+                            color = LedCyan.copy(alpha = 0.45f * burstT),
+                            start = Offset(hitColLeft + 6.dp.toPx(), hitY),
+                            end = Offset(hitColLeft + colW - 6.dp.toPx(), hitY),
+                            strokeWidth = 5.dp.toPx() * burstT
+                        )
+                    }
+                    JudgmentType.MISS -> {
+                        // Dark crimson flash for MISS
+                        drawRect(
+                            color = Color(0xFF7F1D1D).copy(alpha = 0.48f * burstT),
+                            topLeft = Offset(hitColLeft + 3.dp.toPx(), hitY - receptorH),
+                            size = Size(colW - 6.dp.toPx(), receptorH * 2f)
+                        )
+                        drawLine(
+                            color = LedCoral.copy(alpha = 0.65f * burstT),
+                            start = Offset(hitColLeft + 4.dp.toPx(), hitY),
+                            end = Offset(hitColLeft + colW - 4.dp.toPx(), hitY),
+                            strokeWidth = 5.dp.toPx() * burstT
+                        )
+                    }
+                }
             }
         }
 
@@ -226,52 +584,66 @@ fun RhythmHighway(
             )
         }
 
-        // Falling Note Blocks with fixed bright contrasting colors, crisp borders, and drop shadows
-        fallingNotes.forEach { note ->
+        // Arrange simultaneous falling notes in the same column side-by-side so each pad color stays visible
+        val positionedNotes = remember(fallingNotes) {
+            buildPositionedNotes(fallingNotes)
+        }
+
+        // Falling Note Blocks colored 1:1 with each target pad (P1..P16)
+        positionedNotes.forEach { item ->
+            val note = item.note
             val padSpec = DrumPadCatalog.pads.getOrNull(note.padIndex) ?: return@forEach
             val noteY = (note.progress * hitLineYPx).roundToInt() - 32
             val label = if (!note.soundName.isNullOrBlank()) {
                 val stem = note.soundName.substringAfterLast('/').substringBeforeLast('.')
                 val friendly = formatBuiltInNoteStem(stem)
-                "${padSpec.padNumber}·$friendly"
+                "${padSpec.padCode}·$friendly"
             } else {
-                "${padSpec.padNumber}·${padSpec.shortName}"
+                "${padSpec.padCode}·${padSpec.shortName}"
             }
-            val brightBorderColor = HighContrastColumnColors[padSpec.column % HighContrastColumnColors.size]
+            val padColor = padSpec.accentColor
+            val isBrightColor = padColor.luminance() > 0.45f
+            val borderColor = if (padColor.luminance() > 0.82f) Color(0xFF1A1F2B) else Color.White.copy(alpha = 0.9f)
+            val textColor = if (isBrightColor) Color(0xFF0A0E16) else Color.White
+            val slotWidth = laneWidth / item.subCount.toFloat()
 
             Box(
                 modifier = Modifier
-                    .width(laneWidth)
+                    .width(slotWidth)
                     .offset {
                         IntOffset(
-                            x = (padSpec.column * laneWidth.toPx()).roundToInt(),
+                            x = (padSpec.column * laneWidth.toPx() + item.subIndex * slotWidth.toPx()).roundToInt(),
                             y = noteY
                         )
                     }
-                    .padding(horizontal = 5.dp)
+                    .padding(horizontal = if (item.subCount > 1) 2.dp else 5.dp)
             ) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .shadow(elevation = 6.dp, shape = RoundedCornerShape(8.dp))
                         .clip(RoundedCornerShape(8.dp))
-                        .background(Color(0xFF0A0E16).copy(alpha = 0.92f))
-                        .background(brightBorderColor.copy(alpha = 0.24f))
-                        .border(2.2.dp, brightBorderColor, RoundedCornerShape(8.dp))
+                        .background(Color(0xFF0A0E16))
+                        .background(padColor.copy(alpha = 0.92f))
+                        .border(1.8.dp, borderColor, RoundedCornerShape(8.dp))
                         .padding(vertical = 4.dp, horizontal = 4.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
                         text = label,
                         style = MaterialTheme.typography.labelSmall.copy(
-                            shadow = Shadow(
-                                color = Color.Black,
-                                offset = Offset(0f, 1.5f),
-                                blurRadius = 4f
-                            )
+                            shadow = if (isBrightColor) {
+                                null
+                            } else {
+                                Shadow(
+                                    color = Color.Black.copy(alpha = 0.75f),
+                                    offset = Offset(0f, 1.5f),
+                                    blurRadius = 3f
+                                )
+                            }
                         ),
                         fontWeight = FontWeight.ExtraBold,
-                        color = Color.White,
+                        color = textColor,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -331,38 +703,126 @@ fun RhythmHighway(
             )
         }
 
-        // Animated Judgment Feedback Banner
-        if (lastJudgment != null) {
-            AnimatedContent(
-                targetState = lastJudgment,
-                transitionSpec = { (fadeIn() + scaleIn(initialScale = 0.85f)) togetherWith fadeOut() },
+        // Animated Judgment Feedback Banner (pop, sparkle, and fade out)
+        val bannerJudgment = activeBannerJudgment
+        if (showBanner && bannerJudgment != null && bannerAlpha.value > 0.01f) {
+            val isPerfect = bannerJudgment.type == JudgmentType.PERFECT
+            val isMiss = bannerJudgment.type == JudgmentType.MISS
+            val streak = bannerJudgment.perfectStreak.coerceAtLeast(1)
+            val sparkleT = bannerSparkle.value
+            val bannerStrobe = when ((sparkleT * 10f).toInt() % 3) {
+                0 -> Color(0xFF00E5FF)
+                1 -> Color.White
+                else -> Color(0xFFFFE57F)
+            }
+            val color = when (bannerJudgment.type) {
+                JudgmentType.PERFECT -> if (sparkleT > 0.05f) bannerStrobe else if (streak >= 3) Color(0xFFFFE57F) else LedLime
+                JudgmentType.GOOD -> LedCyan.copy(alpha = 0.88f)
+                JudgmentType.MISS -> Color(0xFFEF4444)
+            }
+            val bgColor = when (bannerJudgment.type) {
+                JudgmentType.PERFECT -> Color(0xFF0E1722).copy(alpha = 0.94f)
+                JudgmentType.GOOD -> StudioObsidian.copy(alpha = 0.85f)
+                JudgmentType.MISS -> Color(0xFF2B090E).copy(alpha = 0.92f)
+            }
+            val borderColor = when (bannerJudgment.type) {
+                JudgmentType.PERFECT -> if (sparkleT > 0.05f) bannerStrobe else Color(0xFFFFF59D)
+                JudgmentType.GOOD -> LedCyan.copy(alpha = 0.45f)
+                JudgmentType.MISS -> Color(0xFFB91C1C)
+            }
+            val offsetText = bannerJudgment.deltaMs?.let { ms ->
+                if (ms >= 0) " +${ms}ms" else " ${ms}ms"
+            }.orEmpty()
+
+            Box(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .padding(top = 10.dp)
+                    .graphicsLayer {
+                        scaleX = bannerPopScale.value
+                        scaleY = bannerPopScale.value
+                        alpha = bannerAlpha.value
+                    }
                     .testTag("judgment_banner"),
-                label = "judgment"
-            ) { judgment ->
-                val color = when (judgment.type) {
-                    JudgmentType.PERFECT -> LedLime
-                    JudgmentType.GOOD -> LedCyan
-                    JudgmentType.MISS -> LedCoral
+                contentAlignment = Alignment.Center
+            ) {
+                if (isPerfect && sparkleT > 0.01f) {
+                    Canvas(modifier = Modifier.matchParentSize()) {
+                        val starCount = (4 + streak.coerceAtMost(6)).coerceIn(4, 10)
+                        val spreadX = size.width * 0.62f + 18.dp.toPx() * (1f - sparkleT)
+                        val spreadY = size.height * 0.72f + 10.dp.toPx() * (1f - sparkleT)
+                        val cx = size.width / 2f
+                        val cy = size.height / 2f
+                        for (i in 0 until starCount) {
+                            val angle = (2.0 * PI * i / starCount) + (1f - sparkleT) * 0.5
+                            val sx = cx + cos(angle).toFloat() * spreadX
+                            val sy = cy + sin(angle).toFloat() * spreadY
+                            val starSize = (4.dp.toPx() + 0.5.dp.toPx() * streak.coerceAtMost(6)) * sparkleT
+                            val starPath = Path().apply {
+                                moveTo(sx, sy - starSize)
+                                lineTo(sx + starSize * 0.35f, sy - starSize * 0.35f)
+                                lineTo(sx + starSize, sy)
+                                lineTo(sx + starSize * 0.35f, sy + starSize * 0.35f)
+                                lineTo(sx, sy + starSize)
+                                lineTo(sx - starSize * 0.35f, sy + starSize * 0.35f)
+                                lineTo(sx - starSize, sy)
+                                lineTo(sx - starSize * 0.35f, sy - starSize * 0.35f)
+                                close()
+                            }
+                            drawPath(
+                                path = starPath,
+                                color = if (i % 2 == 0) Color.White else Color(0xFFFFE57F),
+                                alpha = sparkleT.coerceIn(0f, 1f)
+                            )
+                        }
+                    }
                 }
-                val offsetText = judgment.deltaMs?.let { ms ->
-                    if (ms >= 0) " +${ms}ms" else " ${ms}ms"
-                }.orEmpty()
 
-                Box(
+                Row(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(StudioObsidian.copy(alpha = 0.88f))
-                        .border(1.dp, color.copy(alpha = 0.8f), RoundedCornerShape(8.dp))
-                        .padding(horizontal = 12.dp, vertical = 5.dp)
+                        .shadow(
+                            elevation = if (isPerfect) (8 + streak.coerceAtMost(8)).dp else 2.dp,
+                            shape = RoundedCornerShape(10.dp),
+                            ambientColor = color,
+                            spotColor = color
+                        )
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(bgColor)
+                        .border(if (isPerfect) 1.6.dp else 1.dp, borderColor, RoundedCornerShape(10.dp))
+                        .padding(horizontal = if (isPerfect) 14.dp else 12.dp, vertical = if (isPerfect) 6.dp else 5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "${judgment.type.label}$offsetText",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = color
+                        text = "${bannerJudgment.type.label}$offsetText",
+                        style = (if (isPerfect) MaterialTheme.typography.titleSmall else MaterialTheme.typography.labelLarge).copy(
+                            shadow = if (isPerfect) {
+                                Shadow(
+                                    color = color.copy(alpha = 0.85f),
+                                    offset = Offset(0f, 0f),
+                                    blurRadius = 10f
+                                )
+                            } else {
+                                null
+                            }
+                        ),
+                        fontWeight = if (isPerfect) FontWeight.ExtraBold else FontWeight.Bold,
+                        color = if (isPerfect && sparkleT > 0.45f) Color.White else color
                     )
+                    if (isPerfect && streak >= 2) {
+                        Text(
+                            text = "✦ ${streak}연속",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color(0xFFFFE57F)
+                        )
+                    } else if (isMiss) {
+                        Text(
+                            text = "콤보 초기화",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = LedCoral.copy(alpha = 0.85f)
+                        )
+                    }
                 }
             }
         }
@@ -516,7 +976,49 @@ private fun formatBuiltInNoteStem(stem: String): String {
         lower == "drum_clap" -> "클랩"
         lower == "drum_chh" -> "닫힌햇"
         lower == "drum_ohh" -> "열린햇"
+        lower == "drum_low_tom" -> "로우탐"
+        lower == "drum_mid_tom" -> "미드탐"
+        lower == "drum_high_tom" -> "하이탐"
         lower == "drum_crash" -> "크래시"
+        lower == "drum_ride" -> "라이드"
+        lower == "drum_cowbell" -> "카우벨"
+        lower == "drum_shaker" -> "셰이커"
         else -> stem
     }
+}
+
+private data class ActiveLaneBurst(
+    val feedback: JudgmentFeedback,
+    val progress: Animatable<Float, AnimationVector1D>
+)
+
+private data class PositionedFallingNote(
+    val note: ActiveFallingNote,
+    val subIndex: Int,
+    val subCount: Int
+)
+
+private fun buildPositionedNotes(notes: List<ActiveFallingNote>): List<PositionedFallingNote> {
+    if (notes.isEmpty()) return emptyList()
+    val byCol = notes.groupBy { note ->
+        DrumPadCatalog.pads.getOrNull(note.padIndex)?.column ?: 0
+    }
+    val out = ArrayList<PositionedFallingNote>(notes.size)
+    byCol.values.forEach { colNotes ->
+        val sorted = colNotes.sortedWith(compareBy<ActiveFallingNote> { it.timeUntilHitMs }.thenBy { it.padIndex })
+        var i = 0
+        while (i < sorted.size) {
+            val anchorTime = sorted[i].timeUntilHitMs
+            var j = i + 1
+            while (j < sorted.size && abs(sorted[j].timeUntilHitMs - anchorTime) <= 40.0) {
+                j++
+            }
+            val group = sorted.subList(i, j).sortedBy { it.padIndex }
+            group.forEachIndexed { idx, n ->
+                out.add(PositionedFallingNote(note = n, subIndex = idx, subCount = group.size))
+            }
+            i = j
+        }
+    }
+    return out
 }

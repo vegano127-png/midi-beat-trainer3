@@ -37,7 +37,13 @@ object InstrumentSynthGenerator {
             key == "drum_clap" -> WavSynthGenerator.generatePadPcm(3, sampleRate)
             key == "drum_chh" -> WavSynthGenerator.generatePadPcm(4, sampleRate)
             key == "drum_ohh" -> WavSynthGenerator.generatePadPcm(5, sampleRate)
+            key == "drum_low_tom" -> WavSynthGenerator.generatePadPcm(6, sampleRate)
+            key == "drum_mid_tom" -> WavSynthGenerator.generatePadPcm(7, sampleRate)
+            key == "drum_high_tom" -> WavSynthGenerator.generatePadPcm(8, sampleRate)
             key == "drum_crash" -> WavSynthGenerator.generatePadPcm(9, sampleRate)
+            key == "drum_ride" -> WavSynthGenerator.generatePadPcm(10, sampleRate)
+            key == "drum_cowbell" -> WavSynthGenerator.generatePadPcm(11, sampleRate)
+            key == "drum_shaker" -> WavSynthGenerator.generatePadPcm(12, sampleRate)
             else -> null
         }
     }

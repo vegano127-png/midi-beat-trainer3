@@ -23,26 +23,26 @@ enum class JudgmentType(val label: String, val points: Int) {
 }
 
 data class JudgmentWindows(
-    val perfectMs: Int = 55,
-    val goodMs: Int = 125,
-    val missMs: Int = 195
+    val perfectMs: Int = 110,
+    val goodMs: Int = 170,
+    val missMs: Int = 240
 ) {
     fun withPerfect(ms: Int): JudgmentWindows {
-        val p = ms.coerceIn(15, 120)
-        val g = maxOf(goodMs, p + 10).coerceAtMost(220)
-        val m = maxOf(missMs, g + 10).coerceAtMost(350)
+        val p = ms.coerceIn(15, 200)
+        val g = maxOf(goodMs, p + 10).coerceAtMost(280)
+        val m = maxOf(missMs, g + 10).coerceAtMost(380)
         return JudgmentWindows(perfectMs = p, goodMs = g, missMs = m)
     }
 
     fun withGood(ms: Int): JudgmentWindows {
-        val g = ms.coerceIn(25, 220)
+        val g = ms.coerceIn(25, 280)
         val p = minOf(perfectMs, g - 10).coerceAtLeast(15)
-        val m = maxOf(missMs, g + 10).coerceAtMost(350)
+        val m = maxOf(missMs, g + 10).coerceAtMost(380)
         return JudgmentWindows(perfectMs = p, goodMs = g, missMs = m)
     }
 
     fun withMiss(ms: Int): JudgmentWindows {
-        val m = ms.coerceIn(35, 350)
+        val m = ms.coerceIn(35, 380)
         val g = minOf(goodMs, m - 10).coerceAtLeast(25)
         val p = minOf(perfectMs, g - 10).coerceAtLeast(15)
         return JudgmentWindows(perfectMs = p, goodMs = g, missMs = m)
@@ -50,9 +50,9 @@ data class JudgmentWindows(
 }
 
 enum class JudgmentPreset(val label: String, val windows: JudgmentWindows) {
-    STRICT("엄격", JudgmentWindows(perfectMs = 35, goodMs = 85, missMs = 145)),
-    STANDARD("표준", JudgmentWindows(perfectMs = 55, goodMs = 125, missMs = 195)),
-    RELAXED("여유", JudgmentWindows(perfectMs = 80, goodMs = 165, missMs = 250))
+    STRICT("엄격", JudgmentWindows(perfectMs = 70, goodMs = 125, missMs = 185)),
+    STANDARD("표준", JudgmentWindows(perfectMs = 110, goodMs = 170, missMs = 240)),
+    RELAXED("여유", JudgmentWindows(perfectMs = 150, goodMs = 220, missMs = 300))
 }
 
 data class JudgmentFeedback(
@@ -60,7 +60,9 @@ data class JudgmentFeedback(
     val type: JudgmentType,
     val deltaMs: Int?, // negative = early, positive = late, null = missed unhit
     val padIndex: Int,
-    val soundName: String? = null
+    val soundName: String? = null,
+    val combo: Int = 0,
+    val perfectStreak: Int = 0
 )
 
 data class PatternNote(
@@ -106,7 +108,10 @@ data class PadVisualState(
     val isLit: Boolean = false,
     val intensity: Float = 0f,
     val isUpcomingCue: Boolean = false,
-    val assignedMidiNote: Int = 36
+    val assignedMidiNote: Int = 36,
+    val lastJudgmentType: JudgmentType? = null,
+    val flashCombo: Int = 0,
+    val flashBurstId: Long = 0L
 )
 
 enum class PlayDisplayMode(val label: String) {
@@ -170,7 +175,7 @@ data class DrumTrainerUiState(
     val ledMode: MidiLedMode = MidiLedMode.NOTE_VELOCITY,
     val ledChannel: Int = 0,
     val testLedPadIndex: Int = 0,
-    val testLedColor: PadLedColor = PadLedColor.AMBER,
+    val testLedColor: PadLedColor = PadLedColor.PAD_RED,
     val isAudioReady: Boolean = false,
     val audioClockStatus: AudioClockStatus = AudioClockStatus(),
     val midiLearning: MidiLearningUiState = MidiLearningUiState(),

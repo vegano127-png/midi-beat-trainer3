@@ -5,6 +5,7 @@ import com.example.audio.CustomAudioLoadStatus
 import com.example.audio.SoundEngine
 import com.example.learning.CcTargetParam
 import com.example.midi.MidiControlChangeEvent
+import com.example.midi.MidiDeviceSummary
 import com.example.midi.MidiInputSource
 import com.example.midi.MidiNoteEvent
 import com.example.midi.MidiStatus
@@ -264,13 +265,13 @@ class TrainerViewModelTest {
         assertEquals(1.5f, vm.uiState.value.noteSpeed, 0.001f)
 
         vm.applyJudgmentPreset(JudgmentPreset.STRICT)
-        assertEquals(35, vm.uiState.value.judgmentWindows.perfectMs)
-        assertEquals(85, vm.uiState.value.judgmentWindows.goodMs)
-        assertEquals(145, vm.uiState.value.judgmentWindows.missMs)
+        assertEquals(70, vm.uiState.value.judgmentWindows.perfectMs)
+        assertEquals(125, vm.uiState.value.judgmentWindows.goodMs)
+        assertEquals(185, vm.uiState.value.judgmentWindows.missMs)
 
         vm.adjustPerfectWindow(10)
-        assertEquals(45, vm.uiState.value.judgmentWindows.perfectMs)
-        vm.adjustMissWindow(-70) // lowers miss from 145 to 75, clamping good & perfect safely
+        assertEquals(80, vm.uiState.value.judgmentWindows.perfectMs)
+        vm.adjustMissWindow(-70) // lowers miss from 185 to 115, clamping good & perfect safely
         assertTrue(vm.uiState.value.judgmentWindows.perfectMs < vm.uiState.value.judgmentWindows.goodMs)
         assertTrue(vm.uiState.value.judgmentWindows.goodMs < vm.uiState.value.judgmentWindows.missMs)
     }
@@ -421,5 +422,209 @@ class TrainerViewModelTest {
         assertEquals(0.8f, vm.uiState.value.bgaBrightness, 0.001f)
         vm.adjustBgaBrightness(0.5f)
         assertEquals(1.0f, vm.uiState.value.bgaBrightness, 0.001f)
+    }
+
+    @Test
+    fun `connected JP-1 syncs all 16 pad colors 1-to-1 and blinks bright on pad hit`() = runTest(testDispatcher) {
+        val midi = FakeMidiSource()
+        var fakeNano = 1_000_000_000L
+        val vm = TrainerViewModel(
+            midiInput = midi,
+            soundEngine = FakeSoundEngine(),
+            nanoTimeProvider = { fakeNano }
+        )
+
+        // Connect output-ready JP-1 controller
+        midi.status.value = MidiStatus(
+            devices = listOf(
+                MidiDeviceSummary(
+                    id = 1,
+                    name = "JP-1",
+                    manufacturer = "DONNER",
+                    outputPortCount = 1,
+                    inputPortCount = 1,
+                    isConnected = true,
+                    isOutputReady = true
+                )
+            )
+        )
+
+        // All 16 pads P1..P16 synced immediately with 1:1 colors
+        assertEquals(16, midi.sentPackets.size)
+        for (padIdx in 0 until 16) {
+            val expectedColor = PadLedColor.forPad(padIdx)
+            assertArrayEquals(
+                byteArrayOf(0x90.toByte(), (36 + padIdx).toByte(), expectedColor.velocityValue.toByte()),
+                midi.sentPackets[padIdx].first
+            )
+        }
+
+        // Pressing pad 0 flashes WHITE immediately
+        midi.sentPackets.clear()
+        vm.onPadPressed(padIndex = 0, velocity = 120, eventTimestampNanos = fakeNano)
+        assertEquals(1, midi.sentPackets.size)
+        assertArrayEquals(
+            byteArrayOf(0x90.toByte(), 36, PadLedColor.WHITE.velocityValue.toByte()),
+            midi.sentPackets[0].first
+        )
+
+        // After 75ms blink delay, LED restores P1 base color (PAD_RED)
+        fakeNano += 100_000_000L
+        testScheduler.advanceTimeBy(100)
+        testScheduler.runCurrent()
+        assertEquals(2, midi.sentPackets.size)
+        assertArrayEquals(
+            byteArrayOf(0x90.toByte(), 36, PadLedColor.forPad(0).velocityValue.toByte()),
+            midi.sentPackets[1].first
+        )
+    }
+
+    @Test
+    fun `perfect streak increments on consecutive hits, updates pad flash state, and resets on good or miss`() = runTest(testDispatcher) {
+        val midi = FakeMidiSource()
+        val sound = FakeSoundEngine()
+        var fakeNano = 10_000_000_000L
+        val vm = TrainerViewModel(
+            midiInput = midi,
+            soundEngine = sound,
+            nanoTimeProvider = { fakeNano }
+        )
+
+        val chart = CustomChart(
+            name = "Streak Test",
+            notes = listOf(
+                ChartNoteEntry(1000L, lane = 0, sound = "kick.wav"),
+                ChartNoteEntry(1500L, lane = 1, sound = "rim.wav"),
+                ChartNoteEntry(2000L, lane = 2, sound = "snare.wav"),
+                ChartNoteEntry(2500L, lane = 3, sound = "clap.wav")
+            ),
+            durationMs = 2500L
+        )
+        vm.loadCustomChart(chart)
+        vm.startPlayback()
+
+        // Note 0 at 1000ms (count-in 1800ms -> 2800ms) -> +5ms = PERFECT #1
+        fakeNano = 10_000_000_000L + 2_805_000_000L
+        vm.onPadPressed(padIndex = 0, velocity = 115, eventTimestampNanos = fakeNano)
+        assertEquals(JudgmentType.PERFECT, vm.uiState.value.lastJudgment?.type)
+        assertEquals(1, vm.uiState.value.lastJudgment?.perfectStreak)
+        assertEquals(JudgmentType.PERFECT, vm.uiState.value.padStates[0]?.lastJudgmentType)
+        assertEquals(1, vm.uiState.value.padStates[0]?.flashCombo)
+        assertTrue((vm.uiState.value.padStates[0]?.flashBurstId ?: 0L) > 0L)
+
+        // Note 1 at 1500ms (3300ms) -> -95ms = PERFECT #2 (valid under doubled 110ms PERFECT window!)
+        fakeNano = 10_000_000_000L + 3_205_000_000L
+        vm.onPadPressed(padIndex = 1, velocity = 120, eventTimestampNanos = fakeNano)
+        assertEquals(JudgmentType.PERFECT, vm.uiState.value.lastJudgment?.type)
+        assertEquals(2, vm.uiState.value.lastJudgment?.perfectStreak)
+        assertEquals(JudgmentType.PERFECT, vm.uiState.value.padStates[1]?.lastJudgmentType)
+        assertEquals(2, vm.uiState.value.padStates[1]?.flashCombo)
+
+        // Note 2 at 2000ms (3800ms) -> +135ms = GOOD (resets perfectStreak)
+        fakeNano = 10_000_000_000L + 3_935_000_000L
+        vm.onPadPressed(padIndex = 2, velocity = 90, eventTimestampNanos = fakeNano)
+        assertEquals(JudgmentType.GOOD, vm.uiState.value.lastJudgment?.type)
+        assertEquals(0, vm.uiState.value.lastJudgment?.perfectStreak)
+        assertEquals(JudgmentType.GOOD, vm.uiState.value.padStates[2]?.lastJudgmentType)
+
+        // Note 3 at 2500ms (4300ms) -> +205ms = MISS (resets combo & streak)
+        fakeNano = 10_000_000_000L + 4_505_000_000L
+        vm.onPadPressed(padIndex = 3, velocity = 80, eventTimestampNanos = fakeNano)
+        assertEquals(JudgmentType.MISS, vm.uiState.value.lastJudgment?.type)
+        assertEquals(0, vm.uiState.value.lastJudgment?.perfectStreak)
+        assertEquals(JudgmentType.MISS, vm.uiState.value.padStates[3]?.lastJudgmentType)
+
+        vm.stopPlayback()
+    }
+
+    @Test
+    fun `jp1 flashes white on perfect without colliding with 400ms cue loop and restores pad color`() = runTest(testDispatcher) {
+        val midi = FakeMidiSource()
+        var fakeNano = 10_000_000_000L
+        val vm = TrainerViewModel(
+            midiInput = midi,
+            soundEngine = FakeSoundEngine(),
+            nanoTimeProvider = { fakeNano }
+        )
+
+        midi.status.value = MidiStatus(
+            devices = listOf(
+                MidiDeviceSummary(
+                    id = 1,
+                    name = "JP-1",
+                    manufacturer = "DONNER",
+                    outputPortCount = 1,
+                    inputPortCount = 1,
+                    isConnected = true,
+                    isOutputReady = true
+                )
+            )
+        )
+
+        val chart = CustomChart(
+            name = "LED Flash Test",
+            notes = listOf(
+                ChartNoteEntry(1000L, lane = 0, sound = "kick.wav"),
+                ChartNoteEntry(1500L, lane = 1, sound = "snare.wav")
+            ),
+            durationMs = 1500L
+        )
+        vm.loadCustomChart(chart)
+        vm.startPlayback()
+
+        // Move into 400ms pre-cue window before note 0 (1800 + 850 = 2650ms)
+        fakeNano = 10_000_000_000L + 2_650_000_000L
+        testScheduler.advanceTimeBy(25)
+        testScheduler.runCurrent()
+
+        // Ensure pre-cue loop did NOT turn pad 0 white before hit (avoiding collision)
+        val preHitPad0Packets = midi.sentPackets.filter { it.first.size == 3 && it.first[1] == 36.toByte() }
+        assertTrue(preHitPad0Packets.none { it.first[2] == PadLedColor.WHITE.velocityValue.toByte() })
+
+        // Hit pad 0 at +5ms -> PERFECT #1
+        midi.sentPackets.clear()
+        fakeNano = 10_000_000_000L + 2_805_000_000L
+        vm.onPadPressed(padIndex = 0, velocity = 120, eventTimestampNanos = fakeNano)
+        assertEquals(JudgmentType.PERFECT, vm.uiState.value.lastJudgment?.type)
+
+        val whitePackets = midi.sentPackets.filter {
+            it.first.size == 3 && it.first[1] == 36.toByte() && it.first[2] == PadLedColor.WHITE.velocityValue.toByte()
+        }
+        assertEquals(1, whitePackets.size)
+
+        // Within 16ms (inside 85ms flash window), playback loop must NOT overwrite WHITE flash
+        fakeNano += 16_000_000L
+        testScheduler.advanceTimeBy(16)
+        testScheduler.runCurrent()
+        val earlyRestores = midi.sentPackets.filter {
+            it.first.size == 3 && it.first[1] == 36.toByte() && it.first[2] == PadLedColor.forPad(0).velocityValue.toByte()
+        }
+        assertTrue(earlyRestores.isEmpty())
+
+        // After 85ms flash duration, pad 0 restores its 1:1 base color
+        fakeNano += 100_000_000L
+        testScheduler.advanceTimeBy(100)
+        testScheduler.runCurrent()
+        val restored = midi.sentPackets.filter {
+            it.first.size == 3 && it.first[1] == 36.toByte() && it.first[2] == PadLedColor.forPad(0).velocityValue.toByte()
+        }
+        assertTrue(restored.isNotEmpty())
+
+        // Hit pad 1 at 1500ms -> PERFECT #2 triggers Beatmania WHITE -> CYAN strobe -> base color
+        midi.sentPackets.clear()
+        fakeNano = 10_000_000_000L + 3_305_000_000L
+        vm.onPadPressed(padIndex = 1, velocity = 120, eventTimestampNanos = fakeNano)
+        assertEquals(2, vm.uiState.value.lastJudgment?.perfectStreak)
+        fakeNano += 120_000_000L
+        testScheduler.advanceTimeBy(120)
+        testScheduler.runCurrent()
+        val pad1Velocities = midi.sentPackets
+            .filter { it.first.size == 3 && it.first[1] == 37.toByte() }
+            .map { it.first[2].toInt() and 0xFF }
+        assertTrue(pad1Velocities.contains(PadLedColor.WHITE.velocityValue))
+        assertTrue(pad1Velocities.contains(PadLedColor.CYAN.velocityValue))
+        assertEquals(PadLedColor.forPad(1).velocityValue, pad1Velocities.last())
+
+        vm.stopPlayback()
     }
 }

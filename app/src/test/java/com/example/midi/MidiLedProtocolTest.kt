@@ -2,13 +2,29 @@ package com.example.midi
 
 import com.example.rhythm.ChartNoteEntry
 import com.example.rhythm.CustomChart
+import com.example.rhythm.DrumPadCatalog
 import com.example.rhythm.RhythmJudgeEngine
 import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MidiLedProtocolTest {
+
+    @Test
+    fun `16 pads have 16 distinct colors matching PadLedColor palette16 1-to-1`() {
+        assertEquals(16, DrumPadCatalog.pads.size)
+        assertEquals(16, PadLedColor.palette16.size)
+        assertEquals(16, DrumPadCatalog.pads.map { it.accentHex }.distinct().size)
+
+        for (i in 0 until 16) {
+            val pad = DrumPadCatalog.pads[i]
+            val led = PadLedColor.forPad(i)
+            assertEquals("P${i + 1}", pad.padCode)
+            assertEquals("Pad $i accentHex should match PadLedColor previewHex 1:1", pad.accentHex, led.previewHex)
+        }
+    }
 
     @Test
     fun `encodes note velocity, CC, and SysEx RGB pad messages`() {

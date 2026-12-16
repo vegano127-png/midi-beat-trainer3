@@ -61,6 +61,7 @@ import com.example.learning.MissionDifficulty
 import com.example.learning.TimingVerdict
 import com.example.midi.MidiMessageParser
 import com.example.midi.MidiStatus
+import com.example.rhythm.DrumPadCatalog
 import com.example.rhythm.PadVisualState
 import com.example.ui.theme.LedAmber
 import com.example.ui.theme.LedCoral
@@ -333,12 +334,15 @@ private fun MidiNoteExplorerCard(
             trackColor = StudioElevated
         )
 
-        val padHint = learnState.lastPadIndex?.let { "마지막 입력 패드: ${it + 1}번 패드" }
-            ?: "컨트롤러 패드 또는 아래 화면 패드를 눌러 신호와 소리를 확인하세요."
+        val lastPadSpec = learnState.lastPadIndex?.let { DrumPadCatalog.pads.getOrNull(it) }
+        val padHint = lastPadSpec?.let {
+            "마지막 입력 패드: ${it.padCode} (${it.shortName} · ${it.colorName})"
+        } ?: "컨트롤러 패드 또는 아래 화면 패드를 눌러 신호와 소리를 확인하세요."
         Text(
             text = padHint,
             style = MaterialTheme.typography.labelSmall,
-            color = TextSecondary
+            fontWeight = if (lastPadSpec != null) FontWeight.Bold else FontWeight.Normal,
+            color = lastPadSpec?.accentColor ?: TextSecondary
         )
     }
 }

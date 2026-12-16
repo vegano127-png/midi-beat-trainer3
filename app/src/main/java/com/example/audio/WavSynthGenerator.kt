@@ -182,13 +182,15 @@ object WavSynthGenerator {
         val count = sampleRate * durationMs / 1000
         val pcm = FloatArray(count)
         var phase = 0.0
+        val tailStart = (count * 0.78).toInt()
         for (i in 0 until count) {
             val t = i.toDouble() / sampleRate
             val freq = endFreq + (startFreq - endFreq) * exp(-t * 28.0)
             phase += 2.0 * PI * freq / sampleRate
-            val env = exp(-t * 14.0)
-            val attack = sin(2.0 * PI * startFreq * 2.4 * t) * exp(-t * 110.0) * 0.22
-            pcm[i] = (sin(phase) * env * 0.82 + attack).coerceIn(-1.0, 1.0).toFloat()
+            val fade = if (i > tailStart) ((count - i).toDouble() / (count - tailStart).coerceAtLeast(1)) else 1.0
+            val env = exp(-t * 14.0) * fade
+            val attack = sin(2.0 * PI * startFreq * 2.2 * t) * exp(-t * 115.0) * 0.18
+            pcm[i] = ((sin(phase) * 0.74 + attack) * env).coerceIn(-0.95, 0.95).toFloat()
         }
         return pcm
     }
@@ -198,14 +200,20 @@ object WavSynthGenerator {
         val pcm = FloatArray(count)
         val rng = Random(505)
         var prev = 0.0
+        var lp = 0.0
+        val tailStart = (count * 0.72).toInt()
         for (i in 0 until count) {
             val t = i.toDouble() / sampleRate
-            val env = exp(-t * 6.5) * (1.0 - exp(-t * 500.0))
+            val fade = if (i > tailStart) ((count - i).toDouble() / (count - tailStart).coerceAtLeast(1)) else 1.0
+            val env = exp(-t * 6.5) * (1.0 - exp(-t * 500.0)) * fade
             val raw = rng.nextDouble() * 2.0 - 1.0
-            val hp = raw - prev * 0.76
+            val hp = raw - prev * 0.78
             prev = raw
-            val shimmer = sin(2.0 * PI * 685.0 * t) * 0.15 + sin(2.0 * PI * 1140.0 * t) * 0.12
-            pcm[i] = ((hp * 0.7 + shimmer) * env * 0.72).coerceIn(-1.0, 1.0).toFloat()
+            lp += 0.36 * (hp - lp)
+            val shimmer = sin(2.0 * PI * 685.0 * t) * 0.14 +
+                sin(2.0 * PI * 1140.0 * t) * 0.11 +
+                sin(2.0 * PI * 1860.0 * t) * 0.07
+            pcm[i] = ((lp * 0.56 + shimmer) * env * 0.62).coerceIn(-0.95, 0.95).toFloat()
         }
         return pcm
     }
@@ -215,17 +223,21 @@ object WavSynthGenerator {
         val pcm = FloatArray(count)
         val rng = Random(606)
         var prev = 0.0
+        var lp = 0.0
+        val tailStart = (count * 0.75).toInt()
         for (i in 0 until count) {
             val t = i.toDouble() / sampleRate
-            val bellEnv = exp(-t * 11.0)
-            val washEnv = exp(-t * 7.5)
-            val bell = sin(2.0 * PI * 860.0 * t) * 0.35 +
-                sin(2.0 * PI * 1340.0 * t) * 0.25 +
-                sin(2.0 * PI * 2120.0 * t) * 0.15
+            val fade = if (i > tailStart) ((count - i).toDouble() / (count - tailStart).coerceAtLeast(1)) else 1.0
+            val bellEnv = exp(-t * 11.0) * fade
+            val washEnv = exp(-t * 7.5) * fade
+            val bell = sin(2.0 * PI * 860.0 * t) * 0.34 +
+                sin(2.0 * PI * 1340.0 * t) * 0.24 +
+                sin(2.0 * PI * 2120.0 * t) * 0.14
             val raw = rng.nextDouble() * 2.0 - 1.0
-            val hp = raw - prev * 0.8
+            val hp = raw - prev * 0.80
             prev = raw
-            pcm[i] = ((bell * bellEnv + hp * 0.3 * washEnv) * 0.78).coerceIn(-1.0, 1.0).toFloat()
+            lp += 0.34 * (hp - lp)
+            pcm[i] = ((bell * bellEnv + lp * 0.24 * washEnv) * 0.68).coerceIn(-0.95, 0.95).toFloat()
         }
         return pcm
     }
@@ -233,12 +245,14 @@ object WavSynthGenerator {
     private fun synthCowbell(sampleRate: Int): FloatArray {
         val count = sampleRate * 165 / 1000
         val pcm = FloatArray(count)
+        val tailStart = (count * 0.74).toInt()
         for (i in 0 until count) {
             val t = i.toDouble() / sampleRate
-            val env = exp(-t * 24.0)
-            val sq1 = if (sin(2.0 * PI * 540.0 * t) >= 0) 1.0 else -1.0
-            val sq2 = if (sin(2.0 * PI * 800.0 * t) >= 0) 1.0 else -1.0
-            pcm[i] = ((sq1 * 0.5 + sq2 * 0.5) * env * 0.52).coerceIn(-1.0, 1.0).toFloat()
+            val fade = if (i > tailStart) ((count - i).toDouble() / (count - tailStart).coerceAtLeast(1)) else 1.0
+            val env = (1.0 - exp(-t * 900.0)) * exp(-t * 24.0) * fade
+            val t1 = sin(2.0 * PI * 540.0 * t) * 0.72 + sin(2.0 * PI * 1620.0 * t) * 0.22
+            val t2 = sin(2.0 * PI * 800.0 * t) * 0.72 + sin(2.0 * PI * 2400.0 * t) * 0.20
+            pcm[i] = ((t1 * 0.5 + t2 * 0.5) * env * 0.46).coerceIn(-0.95, 0.95).toFloat()
         }
         return pcm
     }
@@ -248,13 +262,17 @@ object WavSynthGenerator {
         val pcm = FloatArray(count)
         val rng = Random(707)
         var prev = 0.0
+        var lp = 0.0
+        val tailStart = (count * 0.72).toInt()
         for (i in 0 until count) {
             val t = i.toDouble() / sampleRate
-            val env = (1.0 - exp(-t * 140.0)) * exp(-t * 36.0)
+            val fade = if (i > tailStart) ((count - i).toDouble() / (count - tailStart).coerceAtLeast(1)) else 1.0
+            val env = (1.0 - exp(-t * 140.0)) * exp(-t * 36.0) * fade
             val raw = rng.nextDouble() * 2.0 - 1.0
             val hp = raw - prev * 0.85
             prev = raw
-            pcm[i] = (hp * env * 0.75).coerceIn(-1.0, 1.0).toFloat()
+            lp += 0.40 * (hp - lp)
+            pcm[i] = (lp * env * 0.62).coerceIn(-0.95, 0.95).toFloat()
         }
         return pcm
     }

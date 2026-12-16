@@ -6,7 +6,8 @@ import com.example.rhythm.CustomChart
 import kotlin.math.roundToLong
 
 /**
- * 25 built-in copyright-free practice songs:
+ * 35 built-in copyright-free practice songs:
+ * - 10 original finger-drumming tracks (Hip-Hop, Funk, Rock, R&B, BPM 85..115, 37s~46s)
  * - 3 original classical-style piano/cello pieces (BPM 80..100)
  * - 20 public-domain classical arrangements (30s~1min each, piano/cello synth)
  * - 2 original synthesized hip-hop drum & bass beats (BPM 90..100)
@@ -23,7 +24,7 @@ object BuiltInPracticeSongs {
     )
 
     val all: List<BuiltInPracticeSong> by lazy {
-        listOf(
+        FingerDrummingOriginalSongs.all() + listOf(
             buildDawnPrelude(),
             buildLakesideAdagio(),
             buildAutumnEtude()

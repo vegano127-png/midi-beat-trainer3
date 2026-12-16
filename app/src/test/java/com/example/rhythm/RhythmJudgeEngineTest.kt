@@ -27,15 +27,15 @@ class RhythmJudgeEngineTest {
         // Spawn cycle 0 notes.
         engine.update(currentBeat = -1.0, bpm = 120)
 
-        // Hit pad 0 at +0.05 beats = +25ms -> PERFECT (<= 55ms)
-        val perfectHit = engine.registerHit(padIndex = 0, currentBeat = 0.05, bpm = 120)
+        // Hit pad 0 at +0.19 beats = +95ms -> PERFECT (<= 110ms doubled PERFECT window)
+        val perfectHit = engine.registerHit(padIndex = 0, currentBeat = 0.19, bpm = 120)
         assertNotNull(perfectHit)
         assertEquals(JudgmentType.PERFECT, perfectHit?.type)
         assertEquals(100, engine.stats.score)
         assertEquals(1, engine.stats.combo)
 
-        // Hit pad 2 at +0.20 beats from beat 1.0 (= +100ms) -> GOOD (<= 125ms)
-        val goodHit = engine.registerHit(padIndex = 2, currentBeat = 1.20, bpm = 120)
+        // Hit pad 2 at +0.28 beats from beat 1.0 (= +140ms) -> GOOD (110ms < 140ms <= 170ms)
+        val goodHit = engine.registerHit(padIndex = 2, currentBeat = 1.28, bpm = 120)
         assertNotNull(goodHit)
         assertEquals(JudgmentType.GOOD, goodHit?.type)
         assertEquals(150, engine.stats.score)
@@ -45,8 +45,8 @@ class RhythmJudgeEngineTest {
         val freeHit = engine.registerHit(padIndex = 7, currentBeat = 1.5, bpm = 120)
         assertNull(freeHit)
 
-        // Advance past cycle 1 beat 0 (4.0) by > 125ms (at 120 BPM, 0.30 beats = 150ms) -> MISS
-        val expired = engine.update(currentBeat = 4.30, bpm = 120)
+        // Advance past cycle 1 beat 0 (4.0) by > 170ms (at 120 BPM, 0.40 beats = 200ms) -> MISS
+        val expired = engine.update(currentBeat = 4.40, bpm = 120)
         assertEquals(1, expired.size)
         assertEquals(JudgmentType.MISS, expired.first().type)
         assertEquals(0, engine.stats.combo)

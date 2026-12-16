@@ -412,37 +412,47 @@ fun MidiDeviceSheet(
                     color = TextSecondary
                 )
 
-                // Pick target pad (1..16 compact strip)
+                // Pick target pad (P1..P16 compact strip)
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     for (padIdx in 0 until 16) {
+                        val padSpec = DrumPadCatalog.pads[padIdx]
                         val selected = padIdx == testLedPadIndex
-                        Box(
+                        Row(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(6.dp))
-                                .background(if (selected) LedAmber.copy(alpha = 0.22f) else StudioElevated)
-                                .border(1.dp, if (selected) LedAmber else StudioBorder, RoundedCornerShape(6.dp))
+                                .background(if (selected) padSpec.accentColor.copy(alpha = 0.24f) else StudioElevated)
+                                .border(1.dp, if (selected) padSpec.accentColor else StudioBorder, RoundedCornerShape(6.dp))
                                 .clickable { onSelectTestLedPad(padIdx) }
                                 .padding(horizontal = 8.dp, vertical = 5.dp)
-                                .testTag("test_led_pad_$padIdx")
+                                .testTag("test_led_pad_$padIdx"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(padSpec.accentColor)
+                            )
                             Text(
-                                text = "${padIdx + 1}번",
+                                text = padSpec.padCode,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = if (selected) LedAmber else TextPrimary
+                                fontWeight = FontWeight.Bold,
+                                color = if (selected) padSpec.accentColor else TextPrimary
                             )
                         }
                     }
                 }
 
-                // Pick LED Color
+                // Pick LED Color (16 pad colors + OFF)
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    PadLedColor.entries.forEach { color ->
+                    (listOf(PadLedColor.OFF) + PadLedColor.palette16).forEach { color ->
                         val selected = color == testLedColor
                         Row(
                             modifier = Modifier
@@ -587,10 +597,10 @@ fun MidiDeviceSheet(
                                     modifier = Modifier
                                         .weight(1f)
                                         .clip(RoundedCornerShape(8.dp))
-                                        .background(if (isLearning) LedAmber.copy(alpha = 0.2f) else StudioElevated)
+                                        .background(if (isLearning) LedAmber.copy(alpha = 0.2f) else pad.accentColor.copy(alpha = 0.12f))
                                         .border(
                                             1.dp,
-                                            if (isLearning) LedAmber else StudioBorder,
+                                            if (isLearning) LedAmber else pad.accentColor.copy(alpha = 0.65f),
                                             RoundedCornerShape(8.dp)
                                         )
                                         .clickable { onStartMidiLearn(pad.index) }
@@ -599,15 +609,15 @@ fun MidiDeviceSheet(
                                     horizontalAlignment = Alignment.CenterHorizontally
                                 ) {
                                     Text(
-                                        text = "${pad.padNumber}·${pad.shortName}",
+                                        text = "${pad.padCode}·${pad.shortName}",
                                         style = MaterialTheme.typography.labelSmall,
                                         fontWeight = FontWeight.Bold,
-                                        color = if (isLearning) LedAmber else TextPrimary
+                                        color = if (isLearning) LedAmber else pad.accentColor
                                     )
                                     Text(
                                         text = if (isLearning) "입력 대기" else "노트 $assigned",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = if (isLearning) LedAmber else LedCyan
+                                        color = if (isLearning) LedAmber else TextPrimary
                                     )
                                 }
                             }
