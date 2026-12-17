@@ -336,7 +336,7 @@ private fun MidiNoteExplorerCard(
 
         val lastPadSpec = learnState.lastPadIndex?.let { DrumPadCatalog.pads.getOrNull(it) }
         val padHint = lastPadSpec?.let {
-            "마지막 입력 패드: ${it.padCode} (${it.shortName} · ${it.colorName})"
+            "마지막 입력 패드: ${it.column + 1}열 ${it.padNumber}번 (${it.shortName} · ${it.colorName})"
         } ?: "컨트롤러 패드 또는 아래 화면 패드를 눌러 신호와 소리를 확인하세요."
         Text(
             text = padHint,

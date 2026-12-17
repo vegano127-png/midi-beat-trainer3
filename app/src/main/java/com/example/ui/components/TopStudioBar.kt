@@ -81,99 +81,59 @@ fun TopStudioBar(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 4.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
+            .padding(horizontal = 8.dp, vertical = 1.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {
+        // Ultra-slim header + MIDI telemetry line (~16dp)
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 2.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = stringResource(R.string.app_name),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = TextPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                val telemetryText = if (lastEvent != null) {
-                    val noteLabel = MidiMessageParser.noteName(lastEvent.note)
-                    "MIDI 입력 · $noteLabel (${lastEvent.note}) · 세기 ${lastEvent.velocity}"
-                } else if (connectedDevice != null) {
-                    "${connectedDevice.name} · 연결됨"
-                } else {
-                    stringResource(R.string.midi_touch_fallback_hint)
-                }
-                Text(
-                    text = telemetryText,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (lastEvent != null) LedCyan else TextSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+            Text(
+                text = stringResource(R.string.app_name),
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
+                color = TextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            val telemetryText = if (lastEvent != null) {
+                val noteLabel = MidiMessageParser.noteName(lastEvent.note)
+                "MIDI · $noteLabel (${lastEvent.note}) · ${lastEvent.velocity}"
+            } else if (connectedDevice != null) {
+                "${connectedDevice.name} 연결됨"
+            } else {
+                stringResource(R.string.midi_touch_fallback_hint)
             }
-
-            Spacer(modifier = Modifier.width(6.dp))
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                val speedLabel = if ((noteSpeed * 100f).toInt() % 10 == 0) {
-                    "%.1fx".format(noteSpeed)
-                } else {
-                    "%.2fx".format(noteSpeed)
-                }
-                Row(
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .clip(RoundedCornerShape(9.dp))
-                        .background(StudioElevated)
-                        .border(1.dp, StudioBorder, RoundedCornerShape(9.dp))
-                        .clickable(onClick = onOpenTimingSettings)
-                        .padding(horizontal = 8.dp, vertical = 6.dp)
-                        .testTag("open_timing_settings_button"),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Speed,
-                        contentDescription = stringResource(R.string.cd_open_timing_settings),
-                        tint = LedCyan,
-                        modifier = Modifier.size(15.dp)
-                    )
-                    Text(
-                        text = speedLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = TextPrimary
-                    )
-                }
-
-                PlayModeToggle(
-                    currentMode = displayMode,
-                    onSelectMode = onSelectDisplayMode
-                )
-            }
+            Text(
+                text = telemetryText,
+                style = MaterialTheme.typography.labelSmall,
+                color = if (lastEvent != null) LedCyan else TextSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
 
-        // Pattern selector + Custom JSON Chart button
+        // Single compact action row: Pattern + Chart + Speed + MIDI + Phone/JP-1 toggle
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(modifier = Modifier.weight(1f)) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(9.dp))
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(8.dp))
                         .background(StudioPanel)
                         .border(
                             1.dp,
                             if (isCustomChartMode) LedCyan.copy(alpha = 0.7f) else StudioBorder,
-                            RoundedCornerShape(9.dp)
+                            RoundedCornerShape(8.dp)
                         )
                         .clickable {
                             if (isCustomChartMode) {
@@ -182,57 +142,30 @@ fun TopStudioBar(
                                 patternMenuExpanded = true
                             }
                         }
-                        .padding(horizontal = 10.dp, vertical = 7.dp)
+                        .padding(horizontal = 7.dp, vertical = 5.dp)
                         .testTag("pattern_selector_button"),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(
-                        modifier = Modifier.weight(1f),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Text(
-                            text = if (isCustomChartMode) (customChart?.formatLabel ?: stringResource(R.string.action_load_chart_short)) else stringResource(R.string.label_pattern),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (isCustomChartMode) LedCyan else LedAmber
-                        )
-                        val titleText = if (isCustomChartMode && customChart != null) {
-                            customChart.name
-                        } else {
-                            selectedPattern.name
-                        }
-                        val subText = if (isCustomChartMode && customChart != null) {
-                            if (customAudioStatus.totalCount > 0) {
-                                "${customChart.notes.size}노트 · 오디오 ${customAudioStatus.loadedCount}개"
-                            } else {
-                                "${customChart.notes.size}노트"
-                            }
-                        } else {
-                            selectedPattern.subtitle
-                        }
-                        Text(
-                            text = titleText,
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = TextPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = "· $subText",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = TextSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                    val titleText = if (isCustomChartMode && customChart != null) {
+                        customChart.name
+                    } else {
+                        selectedPattern.name
                     }
-                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = titleText,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = if (isCustomChartMode) LedCyan else TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
                     Icon(
                         imageVector = Icons.Filled.KeyboardArrowDown,
                         contentDescription = stringResource(R.string.cd_select_pattern),
                         tint = TextSecondary,
-                        modifier = Modifier.size(16.dp)
+                        modifier = Modifier.size(15.dp)
                     )
                 }
 
@@ -270,50 +203,88 @@ fun TopStudioBar(
             Row(
                 modifier = Modifier
                     .minimumInteractiveComponentSize()
-                    .clip(RoundedCornerShape(9.dp))
+                    .clip(RoundedCornerShape(8.dp))
                     .background(if (isCustomChartMode) LedCyan.copy(alpha = 0.14f) else StudioElevated)
                     .border(
                         1.dp,
                         if (isCustomChartMode) LedCyan else StudioBorder,
-                        RoundedCornerShape(9.dp)
+                        RoundedCornerShape(8.dp)
                     )
                     .clickable(onClick = onOpenChartSheet)
-                    .padding(horizontal = 9.dp, vertical = 7.dp)
+                    .padding(horizontal = 7.dp, vertical = 5.dp)
                     .testTag("open_chart_loader_button"),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
             ) {
                 Icon(
                     imageVector = Icons.Filled.FolderOpen,
                     contentDescription = stringResource(R.string.cd_load_custom_chart),
                     tint = if (isCustomChartMode) LedCyan else LedAmber,
-                    modifier = Modifier.size(16.dp)
+                    modifier = Modifier.size(14.dp)
                 )
                 Text(
-                    text = stringResource(R.string.action_load_chart_short),
+                    text = if (isCustomChartMode && customAudioStatus.loadedCount > 0) {
+                        "${customAudioStatus.loadedCount}"
+                    } else {
+                        stringResource(R.string.action_load_chart_short)
+                    },
                     style = MaterialTheme.typography.labelSmall,
-                    color = TextPrimary
+                    color = TextPrimary,
+                    maxLines = 1
                 )
             }
 
-            // Explicit USB MIDI & Pad Map Settings Button
+            // Speed / Timing settings chip
+            val speedLabel = if ((noteSpeed * 100f).toInt() % 10 == 0) {
+                "%.1fx".format(noteSpeed)
+            } else {
+                "%.2fx".format(noteSpeed)
+            }
+            Row(
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(StudioElevated)
+                    .border(1.dp, StudioBorder, RoundedCornerShape(8.dp))
+                    .clickable(onClick = onOpenTimingSettings)
+                    .padding(horizontal = 6.dp, vertical = 5.dp)
+                    .testTag("open_timing_settings_button"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Speed,
+                    contentDescription = stringResource(R.string.cd_open_timing_settings),
+                    tint = LedCyan,
+                    modifier = Modifier.size(13.dp)
+                )
+                Text(
+                    text = speedLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = TextPrimary,
+                    maxLines = 1
+                )
+            }
+
+            // Explicit USB MIDI & Knob Mapping Settings Button
             val midiBorder = if (connectedDevice != null) LedCyan else StudioBorder
             val midiBg = if (connectedDevice != null) LedCyan.copy(alpha = 0.14f) else StudioElevated
             Row(
                 modifier = Modifier
                     .minimumInteractiveComponentSize()
-                    .clip(RoundedCornerShape(9.dp))
+                    .clip(RoundedCornerShape(8.dp))
                     .background(midiBg)
-                    .border(1.dp, midiBorder, RoundedCornerShape(9.dp))
+                    .border(1.dp, midiBorder, RoundedCornerShape(8.dp))
                     .clickable(onClick = onOpenMidiSheet)
-                    .padding(horizontal = 9.dp, vertical = 7.dp)
+                    .padding(horizontal = 6.dp, vertical = 5.dp)
                     .testTag("midi_status_pill"),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
             ) {
                 Box(
                     modifier = Modifier
-                        .size(7.dp)
+                        .size(6.dp)
                         .clip(CircleShape)
                         .background(if (connectedDevice != null) LedLime else TextMuted)
                 )
@@ -321,10 +292,10 @@ fun TopStudioBar(
                     imageVector = Icons.Filled.Usb,
                     contentDescription = stringResource(R.string.cd_midi_device_status),
                     tint = if (connectedDevice != null) LedCyan else LedAmber,
-                    modifier = Modifier.size(15.dp)
+                    modifier = Modifier.size(13.dp)
                 )
                 Text(
-                    text = connectedDevice?.name ?: stringResource(R.string.action_midi_settings),
+                    text = connectedDevice?.name?.take(6) ?: "MIDI",
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.Bold,
                     color = TextPrimary,
@@ -335,9 +306,14 @@ fun TopStudioBar(
                     imageVector = Icons.Filled.Tune,
                     contentDescription = null,
                     tint = if (connectedDevice != null) LedCyan else TextSecondary,
-                    modifier = Modifier.size(14.dp)
+                    modifier = Modifier.size(12.dp)
                 )
             }
+
+            PlayModeToggle(
+                currentMode = displayMode,
+                onSelectMode = onSelectDisplayMode
+            )
         }
     }
 }

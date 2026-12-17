@@ -60,16 +60,16 @@ fun TransportBar(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+            .padding(horizontal = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp)
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
+                .clip(RoundedCornerShape(10.dp))
                 .background(StudioPanel)
-                .border(1.dp, StudioBorder, RoundedCornerShape(12.dp))
-                .padding(horizontal = 10.dp, vertical = 8.dp),
+                .border(1.dp, StudioBorder, RoundedCornerShape(10.dp))
+                .padding(horizontal = 6.dp, vertical = 3.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -78,13 +78,13 @@ fun TransportBar(
             Row(
                 modifier = Modifier
                     .minimumInteractiveComponentSize()
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(RoundedCornerShape(8.dp))
                     .background(playColor)
                     .clickable(onClick = onTogglePlay)
-                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
                     .testTag("play_stop_button"),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Icon(
                     imageVector = if (isPlaying) Icons.Filled.Stop else Icons.Filled.PlayArrow,
@@ -92,39 +92,44 @@ fun TransportBar(
                         if (isPlaying) R.string.cd_stop_trainer else R.string.cd_start_trainer
                     ),
                     tint = StudioObsidian,
-                    modifier = Modifier.size(20.dp)
+                    modifier = Modifier.size(17.dp)
                 )
                 Text(
                     text = stringResource(if (isPlaying) R.string.action_stop else R.string.action_play),
-                    style = MaterialTheme.typography.labelLarge,
+                    style = MaterialTheme.typography.labelMedium,
                     color = StudioObsidian
                 )
             }
 
-            // BPM Stepper Cluster
+            // BPM Stepper Cluster (48dp IconButtons wrapping compact visual boxes)
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 IconButton(
                     onClick = { onAdjustBpm(-5) },
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(StudioElevated)
-                        .testTag("bpm_decrease_button")
+                    modifier = Modifier.testTag("bpm_decrease_button")
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.Remove,
-                        contentDescription = stringResource(R.string.cd_decrease_bpm),
-                        tint = TextPrimary,
-                        modifier = Modifier.size(18.dp)
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(StudioElevated),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Remove,
+                            contentDescription = stringResource(R.string.cd_decrease_bpm),
+                            tint = TextPrimary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
                 }
 
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.padding(horizontal = 6.dp)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    modifier = Modifier.padding(horizontal = 2.dp)
                 ) {
                     Text(
                         text = "$bpm",
@@ -141,55 +146,54 @@ fun TransportBar(
 
                 IconButton(
                     onClick = { onAdjustBpm(5) },
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(StudioElevated)
-                        .testTag("bpm_increase_button")
+                    modifier = Modifier.testTag("bpm_increase_button")
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.Add,
-                        contentDescription = stringResource(R.string.cd_increase_bpm),
-                        tint = TextPrimary,
-                        modifier = Modifier.size(18.dp)
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(StudioElevated),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Add,
+                            contentDescription = stringResource(R.string.cd_increase_bpm),
+                            tint = TextPrimary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
                 }
             }
 
-            // Metronome Toggle + 4-Beat LED Strip
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(5.dp),
+            // Inline Metronome Toggle + 4-Beat LED Strip
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier
                     .minimumInteractiveComponentSize()
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(RoundedCornerShape(8.dp))
                     .background(if (isMetronomeEnabled) LedCyan.copy(alpha = 0.12f) else StudioElevated)
                     .border(
                         1.dp,
                         if (isMetronomeEnabled) LedCyan.copy(alpha = 0.6f) else StudioBorder,
-                        RoundedCornerShape(10.dp)
+                        RoundedCornerShape(8.dp)
                     )
                     .clickable(onClick = onToggleMetronome)
-                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                    .padding(horizontal = 8.dp, vertical = 6.dp)
                     .testTag("metronome_toggle_button")
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Icon(
-                        imageVector = if (isMetronomeEnabled) Icons.Filled.NotificationsActive else Icons.Filled.NotificationsOff,
-                        contentDescription = stringResource(R.string.cd_toggle_metronome),
-                        tint = if (isMetronomeEnabled) LedCyan else TextMuted,
-                        modifier = Modifier.size(15.dp)
-                    )
-                    Text(
-                        text = stringResource(R.string.label_click),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (isMetronomeEnabled) LedCyan else TextMuted
-                    )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                Icon(
+                    imageVector = if (isMetronomeEnabled) Icons.Filled.NotificationsActive else Icons.Filled.NotificationsOff,
+                    contentDescription = stringResource(R.string.cd_toggle_metronome),
+                    tint = if (isMetronomeEnabled) LedCyan else TextMuted,
+                    modifier = Modifier.size(14.dp)
+                )
+                Text(
+                    text = stringResource(R.string.label_click),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (isMetronomeEnabled) LedCyan else TextMuted
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                     for (beat in 0..3) {
                         val isActive = isPlaying && currentBeatInBar == beat
                         val dotColor = when {
@@ -199,7 +203,7 @@ fun TransportBar(
                         }
                         Box(
                             modifier = Modifier
-                                .size(7.dp)
+                                .size(6.dp)
                                 .clip(CircleShape)
                                 .background(dotColor)
                         )
@@ -208,47 +212,44 @@ fun TransportBar(
             }
         }
 
-        // Telemetry row: Score, Combo, Accuracy
+        // Ultra-compact Telemetry Ribbon: Score · Combo · Accuracy
         Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(7.dp))
+                .background(StudioPanel)
+                .border(1.dp, StudioBorder.copy(alpha = 0.6f), RoundedCornerShape(7.dp))
+                .padding(horizontal = 10.dp, vertical = 3.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            TelemetryStatChip(
+            CompactTelemetryItem(
                 label = stringResource(R.string.label_score),
                 value = "${stats.score}",
-                valueColor = TextPrimary,
-                modifier = Modifier.weight(1f)
+                valueColor = TextPrimary
             )
-            TelemetryStatChip(
+            CompactTelemetryItem(
                 label = stringResource(R.string.label_combo),
                 value = "${stats.combo}x",
-                valueColor = if (stats.combo >= 4) LedLime else LedAmber,
-                modifier = Modifier.weight(1f)
+                valueColor = if (stats.combo >= 4) LedLime else LedAmber
             )
-            TelemetryStatChip(
+            CompactTelemetryItem(
                 label = stringResource(R.string.label_accuracy),
                 value = "${stats.accuracyPercent}%",
-                valueColor = LedCyan,
-                modifier = Modifier.weight(1f)
+                valueColor = LedCyan
             )
         }
     }
 }
 
 @Composable
-private fun TelemetryStatChip(
+private fun CompactTelemetryItem(
     label: String,
     value: String,
-    valueColor: androidx.compose.ui.graphics.Color,
-    modifier: Modifier = Modifier
+    valueColor: androidx.compose.ui.graphics.Color
 ) {
     Row(
-        modifier = modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(StudioPanel)
-            .border(1.dp, StudioBorder.copy(alpha = 0.7f), RoundedCornerShape(8.dp))
-            .padding(horizontal = 10.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
@@ -258,7 +259,7 @@ private fun TelemetryStatChip(
         )
         Text(
             text = value,
-            style = MaterialTheme.typography.labelLarge,
+            style = MaterialTheme.typography.labelMedium,
             color = valueColor
         )
     }

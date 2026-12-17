@@ -4,6 +4,10 @@ import com.example.audio.AudioClockStatus
 import com.example.audio.CustomAudioLoadStatus
 import com.example.audio.SoundEngine
 import com.example.learning.CcTargetParam
+import com.example.learning.KnobFunction
+import com.example.learning.KnobMappingSlot
+import com.example.learning.KnobMappingStorage
+import com.example.learning.SharedPreferencesKnobMappingStorage
 import com.example.midi.MidiControlChangeEvent
 import com.example.midi.MidiDeviceSummary
 import com.example.midi.MidiInputSource
@@ -69,6 +73,8 @@ class TrainerViewModelTest {
         var lastMasterVolume = 1f
         var lastPitchRatio = 1f
         var lastFilterBrightness = 1f
+        var lastMetronomeVolume = 1f
+        var lastBgmVolume = 1f
         var preloadedSounds = setOf<String>()
 
         override fun currentAudioTimeNanos(systemNanoTime: Long): Long {
@@ -130,6 +136,14 @@ class TrainerViewModelTest {
 
         override fun setFilterBrightness(normalized: Float) {
             lastFilterBrightness = normalized
+        }
+
+        override fun setMetronomeVolume(normalized: Float) {
+            lastMetronomeVolume = normalized
+        }
+
+        override fun setBgmVolume(normalized: Float) {
+            lastBgmVolume = normalized
         }
 
         override fun release() {}
@@ -626,5 +640,97 @@ class TrainerViewModelTest {
         assertEquals(PadLedColor.forPad(1).velocityValue, pad1Velocities.last())
 
         vm.stopPlayback()
+    }
+
+    @Test
+    fun `8-knob CC mappings apply all 8 functions, learn CC, show live feedback, and persist`() = runTest(testDispatcher) {
+        val midi = FakeMidiSource()
+        val sound = FakeSoundEngine()
+        var storedJson = ""
+        val fakeKnobStorage = object : KnobMappingStorage {
+            override fun load(): List<KnobMappingSlot>? =
+                storedJson.takeIf { it.isNotBlank() }?.let(SharedPreferencesKnobMappingStorage::deserialize)
+
+            override fun save(slots: List<KnobMappingSlot>) {
+                storedJson = SharedPreferencesKnobMappingStorage.serialize(slots)
+            }
+
+            override fun clear() {
+                storedJson = ""
+            }
+        }
+
+        val vm = TrainerViewModel(
+            midiInput = midi,
+            soundEngine = sound,
+            knobMappingStorage = fakeKnobStorage
+        )
+
+        // Knob 1 (CC 7): Master Volume
+        midi.ccEvents.emit(MidiControlChangeEvent(0, controller = 7, value = 127, timestampNanos = 10L))
+        assertEquals(1.0f, sound.lastMasterVolume, 0.01f)
+        assertEquals("노브 1", vm.uiState.value.midiLearning.liveKnobFeedback?.knobLabel)
+        assertEquals("100%", vm.uiState.value.midiLearning.liveKnobFeedback?.formattedValue)
+
+        // Knob 2 (CC 10): BPM Tempo (127 -> 200 BPM)
+        midi.ccEvents.emit(MidiControlChangeEvent(0, controller = 10, value = 127, timestampNanos = 20L))
+        assertEquals(200, vm.uiState.value.bpm)
+        assertEquals("200 BPM", vm.uiState.value.midiLearning.liveKnobFeedback?.formattedValue)
+
+        // Knob 3 (CC 72): Note Speed (127 -> 2.5x)
+        midi.ccEvents.emit(MidiControlChangeEvent(0, controller = 72, value = 127, timestampNanos = 30L))
+        assertEquals(2.5f, vm.uiState.value.noteSpeed, 0.01f)
+
+        // Knob 4 (CC 73): Judgment Offset (127 -> +150ms)
+        midi.ccEvents.emit(MidiControlChangeEvent(0, controller = 73, value = 127, timestampNanos = 40L))
+        assertEquals(150, vm.uiState.value.judgmentOffsetMs)
+
+        // Knob 7 (CC 75): Metronome Volume (0 -> 0.0f)
+        midi.ccEvents.emit(MidiControlChangeEvent(0, controller = 75, value = 0, timestampNanos = 50L))
+        assertEquals(0f, sound.lastMetronomeVolume, 0.01f)
+
+        // Knob 8 (CC 76): BGM Volume (64 -> ~0.5f)
+        midi.ccEvents.emit(MidiControlChangeEvent(0, controller = 76, value = 64, timestampNanos = 60L))
+        assertEquals(64 / 127f, sound.lastBgmVolume, 0.02f)
+
+        // Learn CC #99 on Knob 1 and reassign to BGM_VOLUME via UI
+        vm.startKnobLearn(0)
+        midi.ccEvents.emit(MidiControlChangeEvent(0, controller = 99, value = 100, timestampNanos = 70L))
+        assertEquals(99, vm.uiState.value.midiLearning.knobMappings[0].ccNumber)
+        vm.setKnobFunction(0, KnobFunction.BGM_VOLUME)
+        assertEquals(KnobFunction.BGM_VOLUME, vm.uiState.value.midiLearning.knobMappings[0].function)
+        assertTrue(storedJson.isNotBlank())
+
+        // Recreate ViewModel from persisted storage and confirm restoration
+        val restoredVm = TrainerViewModel(
+            midiInput = FakeMidiSource(),
+            soundEngine = FakeSoundEngine(),
+            knobMappingStorage = fakeKnobStorage
+        )
+        assertEquals(99, restoredVm.uiState.value.midiLearning.knobMappings[0].ccNumber)
+        assertEquals(KnobFunction.BGM_VOLUME, restoredVm.uiState.value.midiLearning.knobMappings[0].function)
+    }
+
+    @Test
+    fun `testAllPadColors sends all 16 1-to-1 colors to JP-1 LEDs and lights all UI pads`() = runTest(testDispatcher) {
+        val midi = FakeMidiSource()
+        val vm = TrainerViewModel(
+            midiInput = midi,
+            soundEngine = FakeSoundEngine()
+        )
+        midi.sentPackets.clear()
+
+        vm.testAllPadColors()
+
+        assertTrue(vm.uiState.value.isHardwareLedEnabled)
+        for (padIdx in 0 until 16) {
+            assertTrue("Pad $padIdx should be lit on screen", vm.uiState.value.padStates[padIdx]?.isLit == true)
+            val expectedVelocity = PadLedColor.forPad(padIdx).velocityValue.toByte()
+            val expectedNote = (36 + padIdx).toByte()
+            assertTrue(
+                "Pad $padIdx should send 1:1 LED color packet",
+                midi.sentPackets.any { it.first.size == 3 && it.first[1] == expectedNote && it.first[2] == expectedVelocity }
+            )
+        }
     }
 }

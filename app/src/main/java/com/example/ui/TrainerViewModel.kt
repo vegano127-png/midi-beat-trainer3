@@ -9,11 +9,16 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.audio.SoundEngine
 import com.example.learning.CcTargetParam
+import com.example.learning.KnobFunction
+import com.example.learning.KnobMappingSlot
+import com.example.learning.KnobMappingStorage
+import com.example.learning.LiveKnobFeedback
 import com.example.learning.MidiLearnSubTab
 import com.example.learning.MidiLearningMissions
 import com.example.learning.MidiMission
 import com.example.learning.MissionDifficulty
 import com.example.learning.MissionJudgeEngine
+import com.example.learning.defaultKnobMappings
 import com.example.midi.MidiControlChangeEvent
 import com.example.midi.MidiInputSource
 import com.example.midi.MidiLedMessageEncoder
@@ -67,6 +72,7 @@ class TrainerViewModel(
     private val soundEngine: SoundEngine,
     private val chartRepository: SafChartRepository? = null,
     private val chartLibraryStorage: ChartLibraryStorage? = null,
+    private val knobMappingStorage: KnobMappingStorage? = null,
     private val judgeEngine: RhythmJudgeEngine = RhythmJudgeEngine(),
     private val nanoTimeProvider: () -> Long = { System.nanoTime() }
 ) : ViewModel() {
@@ -113,6 +119,7 @@ class TrainerViewModel(
     // MIDI Learning Mode mission engine & clock
     private val missionJudge = MissionJudgeEngine()
     private var missionJob: Job? = null
+    private var knobFeedbackClearJob: Job? = null
     private var missionStartAudioNs: Long = 0L
     private var nextMissionMetronomeBeat: Int = 0
     private var lastMissionWholeBeat: Int = -1
@@ -135,6 +142,7 @@ class TrainerViewModel(
     init {
         midiInput.start()
         applyAllCcDspToSoundEngine()
+        restoreSavedKnobMappings()
 
         // Preload built-in first song sounds asynchronously so Song Practice starts instantly
         BuiltInPracticeSongs.all.firstOrNull()?.let { firstSong ->
@@ -184,6 +192,49 @@ class TrainerViewModel(
         }
 
         restoreSavedChartLibrary()
+    }
+
+    private fun restoreSavedKnobMappings() {
+        val loaded = knobMappingStorage?.load() ?: defaultKnobMappings()
+        _uiState.update { current ->
+            val updatedBindings = current.midiLearning.ccBindings.toMutableMap()
+            loaded.forEach { slot ->
+                when (slot.function) {
+                    KnobFunction.MASTER_VOLUME -> {
+                        updatedBindings[CcTargetParam.MASTER_VOLUME]?.let {
+                            updatedBindings[CcTargetParam.MASTER_VOLUME] = it.copy(value = slot.lastValue)
+                        }
+                    }
+                    KnobFunction.DRUM_PITCH -> {
+                        updatedBindings[CcTargetParam.DRUM_PITCH]?.let {
+                            updatedBindings[CcTargetParam.DRUM_PITCH] = it.copy(value = slot.lastValue)
+                        }
+                    }
+                    KnobFunction.FILTER_BRIGHTNESS -> {
+                        updatedBindings[CcTargetParam.FILTER_BRIGHTNESS]?.let {
+                            updatedBindings[CcTargetParam.FILTER_BRIGHTNESS] = it.copy(value = slot.lastValue)
+                        }
+                    }
+                    else -> Unit
+                }
+            }
+            current.copy(
+                midiLearning = current.midiLearning.copy(
+                    knobMappings = loaded,
+                    ccBindings = updatedBindings
+                )
+            )
+        }
+        // Apply persistent audio/timing settings from loaded knobs (do not force BPM/speed over defaults unless stored)
+        val hasPersisted = knobMappingStorage?.load() != null
+        loaded.forEach { slot ->
+            when (slot.function) {
+                KnobFunction.BPM_TEMPO, KnobFunction.NOTE_SPEED -> {
+                    if (hasPersisted) applyKnobFunction(slot.function, slot.lastValue)
+                }
+                else -> applyKnobFunction(slot.function, slot.lastValue)
+            }
+        }
     }
 
     private fun restoreSavedChartLibrary() {
@@ -305,11 +356,10 @@ class TrainerViewModel(
                                 nextBackingNoteIndex++
                                 if (bNote.timeMs >= currentTimeMs - 20.0) {
                                     val targetAudioNs = chartZeroAudioNs + bNote.timeMs * 1_000_000L
-                                    soundEngine.scheduleCustomSoundAtAudioTimeNs(
+                                    soundEngine.scheduleBgmSoundAtAudioTimeNs(
                                         soundName = bNote.sound,
-                                        padIndex = bNote.lane,
                                         targetAudioTimeNs = targetAudioNs,
-                                        velocity = 72
+                                        velocity = 78
                                     )
                                 }
                             } else {
@@ -526,6 +576,12 @@ class TrainerViewModel(
         _uiState.update { it.copy(judgmentWindows = windows) }
     }
 
+    fun setJudgmentOffsetMs(offsetMs: Int) {
+        val clamped = offsetMs.coerceIn(-150, 150)
+        judgeEngine.setJudgmentOffsetMs(clamped)
+        _uiState.update { it.copy(judgmentOffsetMs = clamped) }
+    }
+
     fun playClockTestClick() {
         soundEngine.playMetronome(accent = true)
     }
@@ -567,6 +623,18 @@ class TrainerViewModel(
         if (state.testLedColor != PadLedColor.OFF) {
             highlightPad(state.testLedPadIndex, 0.9f)
             soundEngine.playPad(state.testLedPadIndex, 110)
+        }
+    }
+
+    fun testAllPadColors() {
+        if (!_uiState.value.isHardwareLedEnabled) {
+            _uiState.update { it.copy(isHardwareLedEnabled = true) }
+        }
+        ledBlinkJobs.values.forEach { it.cancel() }
+        ledBlinkJobs.clear()
+        syncAllPadBaseColors(force = true)
+        for (padIndex in 0 until 16) {
+            highlightPad(padIndex, 1.0f)
         }
     }
 
@@ -1415,12 +1483,23 @@ class TrainerViewModel(
 
     fun setCcParamValue(param: CcTargetParam, rawValue: Int) {
         val clamped = rawValue.coerceIn(0, 127)
+        val matchingFunc = when (param) {
+            CcTargetParam.MASTER_VOLUME -> KnobFunction.MASTER_VOLUME
+            CcTargetParam.DRUM_PITCH -> KnobFunction.DRUM_PITCH
+            CcTargetParam.FILTER_BRIGHTNESS -> KnobFunction.FILTER_BRIGHTNESS
+        }
         _uiState.update { current ->
             val bindings = current.midiLearning.ccBindings.toMutableMap()
             val existing = bindings[param] ?: return@update current
             bindings[param] = existing.copy(value = clamped)
+            val updatedKnobs = current.midiLearning.knobMappings.map { slot ->
+                if (slot.function == matchingFunc) slot.copy(lastValue = clamped) else slot
+            }
             current.copy(
-                midiLearning = current.midiLearning.copy(ccBindings = bindings)
+                midiLearning = current.midiLearning.copy(
+                    ccBindings = bindings,
+                    knobMappings = updatedKnobs
+                )
             )
         }
         applyCcParamDsp(param, clamped)
@@ -1440,7 +1519,129 @@ class TrainerViewModel(
         applyAllCcDspToSoundEngine()
     }
 
+    // --- 8-Knob Mapping Controls (JP-1) ---
+
+    fun startKnobLearn(knobIndex: Int?) {
+        _uiState.update { current ->
+            val next = if (knobIndex != null && current.midiLearning.learningKnobIndex == knobIndex) {
+                null
+            } else {
+                knobIndex?.coerceIn(0, 7)
+            }
+            current.copy(midiLearning = current.midiLearning.copy(learningKnobIndex = next))
+        }
+    }
+
+    fun adjustKnobCcNumber(knobIndex: Int, delta: Int) {
+        if (knobIndex !in 0..7) return
+        var updatedList: List<KnobMappingSlot>? = null
+        _uiState.update { current ->
+            val list = current.midiLearning.knobMappings.map { slot ->
+                if (slot.knobIndex == knobIndex) {
+                    slot.copy(ccNumber = (slot.ccNumber + delta).coerceIn(0, 127))
+                } else {
+                    slot
+                }
+            }
+            updatedList = list
+            current.copy(
+                midiLearning = current.midiLearning.copy(
+                    knobMappings = list,
+                    learningKnobIndex = null
+                )
+            )
+        }
+        updatedList?.let { knobMappingStorage?.save(it) }
+    }
+
+    fun setKnobFunction(knobIndex: Int, function: KnobFunction) {
+        if (knobIndex !in 0..7) return
+        var updatedList: List<KnobMappingSlot>? = null
+        var appliedValue = function.defaultValue
+        _uiState.update { current ->
+            val list = current.midiLearning.knobMappings.map { slot ->
+                if (slot.knobIndex == knobIndex) {
+                    appliedValue = function.defaultValue
+                    slot.copy(function = function, lastValue = function.defaultValue)
+                } else {
+                    slot
+                }
+            }
+            updatedList = list
+            current.copy(midiLearning = current.midiLearning.copy(knobMappings = list))
+        }
+        updatedList?.let { knobMappingStorage?.save(it) }
+        applyKnobFunction(function, appliedValue)
+    }
+
+    fun setKnobValue(knobIndex: Int, rawValue: Int) {
+        if (knobIndex !in 0..7) return
+        val clamped = rawValue.coerceIn(0, 127)
+        var targetSlot: KnobMappingSlot? = null
+        var updatedList: List<KnobMappingSlot>? = null
+        _uiState.update { current ->
+            val updatedKnobs = current.midiLearning.knobMappings.map { slot ->
+                if (slot.knobIndex == knobIndex) {
+                    val nextSlot = slot.copy(lastValue = clamped)
+                    targetSlot = nextSlot
+                    nextSlot
+                } else {
+                    slot
+                }
+            }
+            updatedList = updatedKnobs
+            val updatedBindings = syncCcBindingsFromKnob(
+                bindings = current.midiLearning.ccBindings,
+                function = targetSlot?.function ?: KnobFunction.NONE,
+                ccValue = clamped
+            )
+            val feedback = targetSlot?.let { slot ->
+                LiveKnobFeedback(
+                    knobLabel = slot.label,
+                    functionLabel = slot.function.label,
+                    ccNumber = slot.ccNumber,
+                    rawValue = clamped,
+                    formattedValue = slot.function.formatValue(clamped)
+                )
+            }
+            current.copy(
+                midiLearning = current.midiLearning.copy(
+                    knobMappings = updatedKnobs,
+                    ccBindings = updatedBindings,
+                    liveKnobFeedback = feedback
+                )
+            )
+        }
+        updatedList?.let { knobMappingStorage?.save(it) }
+        targetSlot?.let { applyKnobFunction(it.function, clamped) }
+        scheduleKnobFeedbackDismiss()
+    }
+
+    fun resetKnobMappings() {
+        val defaults = defaultKnobMappings()
+        _uiState.update { current ->
+            val updatedBindings = current.midiLearning.ccBindings.toMutableMap()
+            defaults.forEach { slot ->
+                syncCcBindingsFromKnob(updatedBindings, slot.function, slot.lastValue)
+            }
+            current.copy(
+                midiLearning = current.midiLearning.copy(
+                    knobMappings = defaults,
+                    learningKnobIndex = null,
+                    ccBindings = updatedBindings,
+                    liveKnobFeedback = null
+                )
+            )
+        }
+        knobMappingStorage?.save(defaults)
+        defaults.forEach { applyKnobFunction(it.function, it.lastValue) }
+    }
+
     private fun handleMidiCcEvent(ccEvent: MidiControlChangeEvent) {
+        val functionsToApply = mutableListOf<Pair<KnobFunction, Int>>()
+        val bindingsToApply = mutableListOf<Pair<CcTargetParam, Int>>()
+        var learnedKnobSlots: List<KnobMappingSlot>? = null
+
         _uiState.update { current ->
             val learnState = current.midiLearning
             val updatedDetected = learnState.detectedCcValues.toMutableMap().apply {
@@ -1448,7 +1649,9 @@ class TrainerViewModel(
             }
             val updatedBindings = learnState.ccBindings.toMutableMap()
             var nextLearningParam = learnState.learningCcParam
+            var nextLearningKnob = learnState.learningKnobIndex
 
+            // 1) Legacy Explorer CC learn
             if (nextLearningParam != null) {
                 val target = updatedBindings[nextLearningParam]
                 if (target != null) {
@@ -1456,14 +1659,64 @@ class TrainerViewModel(
                         ccNumber = ccEvent.controller,
                         value = ccEvent.value
                     )
+                    bindingsToApply.add(nextLearningParam to ccEvent.value)
                 }
                 nextLearningParam = null
             }
 
+            // 2) 8-Knob mapping CC learn
+            var updatedKnobs = learnState.knobMappings
+            if (nextLearningKnob != null) {
+                updatedKnobs = updatedKnobs.map { slot ->
+                    if (slot.knobIndex == nextLearningKnob) {
+                        slot.copy(ccNumber = ccEvent.controller, lastValue = ccEvent.value)
+                    } else {
+                        slot
+                    }
+                }
+                learnedKnobSlots = updatedKnobs
+                nextLearningKnob = null
+            }
+
+            // 3) Apply matching 8-knob slots
+            var matchedFeedback: LiveKnobFeedback? = null
+            updatedKnobs = updatedKnobs.map { slot ->
+                if (slot.ccNumber == ccEvent.controller) {
+                    functionsToApply.add(slot.function to ccEvent.value)
+                    syncCcBindingsFromKnob(updatedBindings, slot.function, ccEvent.value)
+                    if (matchedFeedback == null) {
+                        matchedFeedback = LiveKnobFeedback(
+                            knobLabel = slot.label,
+                            functionLabel = slot.function.label,
+                            ccNumber = slot.ccNumber,
+                            rawValue = ccEvent.value,
+                            formattedValue = slot.function.formatValue(ccEvent.value)
+                        )
+                    }
+                    slot.copy(lastValue = ccEvent.value)
+                } else {
+                    slot
+                }
+            }
+
+            if (matchedFeedback == null) {
+                matchedFeedback = LiveKnobFeedback(
+                    knobLabel = "CC #${ccEvent.controller}",
+                    functionLabel = "미할당 노브",
+                    ccNumber = ccEvent.controller,
+                    rawValue = ccEvent.value,
+                    formattedValue = "${ccEvent.value}/127"
+                )
+            }
+
+            // 4) Apply matching Explorer CC bindings not already overridden by a knob function
             updatedBindings.values
                 .filter { it.ccNumber == ccEvent.controller }
                 .forEach { binding ->
                     updatedBindings[binding.param] = binding.copy(value = ccEvent.value)
+                    if (bindingsToApply.none { it.first == binding.param }) {
+                        bindingsToApply.add(binding.param to ccEvent.value)
+                    }
                 }
 
             current.copy(
@@ -1471,11 +1724,97 @@ class TrainerViewModel(
                     lastCcEvent = ccEvent,
                     detectedCcValues = updatedDetected,
                     ccBindings = updatedBindings,
-                    learningCcParam = nextLearningParam
+                    learningCcParam = nextLearningParam,
+                    knobMappings = updatedKnobs,
+                    learningKnobIndex = nextLearningKnob,
+                    liveKnobFeedback = matchedFeedback
                 )
             )
         }
-        applyAllCcDspToSoundEngine()
+
+        learnedKnobSlots?.let { knobMappingStorage?.save(it) }
+        functionsToApply.forEach { (function, value) ->
+            applyKnobFunction(function, value)
+        }
+        bindingsToApply.forEach { (param, value) ->
+            applyCcParamDsp(param, value)
+        }
+        scheduleKnobFeedbackDismiss()
+    }
+
+    private fun scheduleKnobFeedbackDismiss() {
+        knobFeedbackClearJob?.cancel()
+        knobFeedbackClearJob = viewModelScope.launch {
+            delay(2600L)
+            _uiState.update { current ->
+                current.copy(midiLearning = current.midiLearning.copy(liveKnobFeedback = null))
+            }
+        }
+    }
+
+    private fun syncCcBindingsFromKnob(
+        bindings: Map<CcTargetParam, com.example.learning.CcBinding>,
+        function: KnobFunction,
+        ccValue: Int
+    ): MutableMap<CcTargetParam, com.example.learning.CcBinding> {
+        val mutable = (bindings as? MutableMap) ?: bindings.toMutableMap()
+        val param = when (function) {
+            KnobFunction.MASTER_VOLUME -> CcTargetParam.MASTER_VOLUME
+            KnobFunction.DRUM_PITCH -> CcTargetParam.DRUM_PITCH
+            KnobFunction.FILTER_BRIGHTNESS -> CcTargetParam.FILTER_BRIGHTNESS
+            else -> null
+        }
+        if (param != null) {
+            mutable[param]?.let { existing ->
+                mutable[param] = existing.copy(value = ccValue)
+            }
+        }
+        return mutable
+    }
+
+    private fun applyKnobFunction(function: KnobFunction, ccValue: Int) {
+        val clamped = ccValue.coerceIn(0, 127)
+        val norm = clamped / 127f
+        when (function) {
+            KnobFunction.NONE -> Unit
+            KnobFunction.MASTER_VOLUME -> {
+                soundEngine.setMasterVolume(norm)
+            }
+            KnobFunction.BPM_TEMPO -> {
+                val targetBpm = 50 + ((clamped / 127.0) * 150.0).roundToInt()
+                setBpm(targetBpm)
+            }
+            KnobFunction.NOTE_SPEED -> {
+                val targetSpeed = MIN_NOTE_SPEED + norm * (MAX_NOTE_SPEED - MIN_NOTE_SPEED)
+                setNoteSpeed(targetSpeed)
+            }
+            KnobFunction.JUDGMENT_OFFSET -> {
+                val offsetMs = when {
+                    clamped == 64 -> 0
+                    clamped < 64 -> (((clamped - 64) / 64.0) * 150.0).roundToInt()
+                    else -> (((clamped - 64) / 63.0) * 150.0).roundToInt()
+                }
+                setJudgmentOffsetMs(offsetMs)
+            }
+            KnobFunction.DRUM_PITCH -> {
+                val semitones = when {
+                    clamped == 64 -> 0.0
+                    clamped < 64 -> ((clamped - 64) / 64.0) * 12.0
+                    else -> ((clamped - 64) / 63.0) * 12.0
+                }
+                val ratio = 2.0.pow(semitones / 12.0).toFloat()
+                soundEngine.setDrumPitchRatio(ratio)
+            }
+            KnobFunction.FILTER_BRIGHTNESS -> {
+                soundEngine.setFilterBrightness(norm)
+            }
+            KnobFunction.METRONOME_VOLUME -> {
+                soundEngine.setMetronomeVolume(norm)
+            }
+            KnobFunction.BGM_VOLUME -> {
+                soundEngine.setBgmVolume(norm)
+            }
+        }
     }
 
     private fun applyAllCcDspToSoundEngine() {
@@ -1486,14 +1825,18 @@ class TrainerViewModel(
     }
 
     private fun applyCcParamDsp(param: CcTargetParam, ccValue: Int) {
-        val norm = (ccValue.coerceIn(0, 127) / 127f)
+        val clamped = ccValue.coerceIn(0, 127)
+        val norm = clamped / 127f
         when (param) {
             CcTargetParam.MASTER_VOLUME -> {
                 soundEngine.setMasterVolume(norm)
             }
             CcTargetParam.DRUM_PITCH -> {
-                // CC 64 -> 1.0x pitch; 0 -> 0.5x (-12 st); 127 -> 2.0x (+12 st)
-                val semitones = ((ccValue - 64) / 63.0) * 12.0
+                val semitones = when {
+                    clamped == 64 -> 0.0
+                    clamped < 64 -> ((clamped - 64) / 64.0) * 12.0
+                    else -> ((clamped - 64) / 63.0) * 12.0
+                }
                 val ratio = 2.0.pow(semitones / 12.0).toFloat()
                 soundEngine.setDrumPitchRatio(ratio)
             }
@@ -1952,7 +2295,8 @@ class TrainerViewModel(
         private val midiInput: MidiInputSource,
         private val soundEngine: SoundEngine,
         private val chartRepository: SafChartRepository,
-        private val chartLibraryStorage: ChartLibraryStorage
+        private val chartLibraryStorage: ChartLibraryStorage,
+        private val knobMappingStorage: KnobMappingStorage? = null
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -1960,7 +2304,8 @@ class TrainerViewModel(
                 midiInput = midiInput,
                 soundEngine = soundEngine,
                 chartRepository = chartRepository,
-                chartLibraryStorage = chartLibraryStorage
+                chartLibraryStorage = chartLibraryStorage,
+                knobMappingStorage = knobMappingStorage
             ) as T
         }
     }

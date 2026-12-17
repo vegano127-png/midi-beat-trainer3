@@ -19,21 +19,31 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Usb
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -43,6 +53,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.learning.KnobFunction
+import com.example.learning.KnobMappingSlot
+import com.example.midi.MidiControlChangeEvent
 import com.example.midi.MidiLedMode
 import com.example.midi.MidiMessageParser
 import com.example.midi.MidiStatus
@@ -74,6 +87,9 @@ fun MidiDeviceSheet(
     ledChannel: Int,
     testLedPadIndex: Int,
     testLedColor: PadLedColor,
+    knobMappings: List<KnobMappingSlot>,
+    learningKnobIndex: Int?,
+    lastCcEvent: MidiControlChangeEvent?,
     onSelectPreset: (MidiMapPreset) -> Unit,
     onStartMidiLearn: (Int) -> Unit,
     onToggleHardwareLed: () -> Unit,
@@ -82,7 +98,13 @@ fun MidiDeviceSheet(
     onSelectTestLedPad: (Int) -> Unit,
     onSelectTestLedColor: (PadLedColor) -> Unit,
     onSendTestLed: () -> Unit,
+    onTestAllPadColors: () -> Unit,
     onClearAllLeds: () -> Unit,
+    onStartKnobLearn: (Int) -> Unit,
+    onAdjustKnobCc: (Int, Int) -> Unit,
+    onSelectKnobFunction: (Int, KnobFunction) -> Unit,
+    onSetKnobValue: (Int, Int) -> Unit,
+    onResetKnobMappings: () -> Unit,
     onRefreshDevices: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -405,6 +427,64 @@ fun MidiDeviceSheet(
                     }
                 }
 
+                // 16-Pad 1:1 Color Sync Test ("패드 색상 테스트")
+                var didTriggerAllColorTest by remember { mutableStateOf(false) }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(StudioElevated)
+                        .border(1.dp, LedCyan.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.desc_test_all_pad_colors),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextSecondary
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(LedCyan)
+                            .clickable {
+                                didTriggerAllColorTest = true
+                                onTestAllPadColors()
+                            }
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                            .testTag("test_all_pad_colors_button"),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Lightbulb,
+                            contentDescription = null,
+                            tint = StudioObsidian,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "  ${stringResource(R.string.action_test_all_pad_colors)}",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = StudioObsidian
+                        )
+                    }
+                    if (didTriggerAllColorTest) {
+                        val hasOutput = midiStatus.devices.any { it.isConnected && it.isOutputReady }
+                        Text(
+                            text = if (hasOutput) {
+                                "16개 패드 색상을 JP-1 LED와 화면에 1:1로 점등했습니다."
+                            } else {
+                                "화면 패드에 16색을 점등했습니다. JP-1을 연결하면 LED도 같은 색으로 켜집니다."
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = LedLime
+                        )
+                    }
+                }
+
                 // Single Pad LED Color Test
                 Text(
                     text = stringResource(R.string.midi_led_test_label),
@@ -412,37 +492,43 @@ fun MidiDeviceSheet(
                     color = TextSecondary
                 )
 
-                // Pick target pad (P1..P16 compact strip)
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    for (padIdx in 0 until 16) {
-                        val padSpec = DrumPadCatalog.pads[padIdx]
-                        val selected = padIdx == testLedPadIndex
+                // Pick target pad (4x4 grid matching JP-1 layout: 4/3/2/1 bottom-to-top)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    DrumPadCatalog.displayGridOrder.chunked(4).forEach { rowPads ->
                         Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(if (selected) padSpec.accentColor.copy(alpha = 0.24f) else StudioElevated)
-                                .border(1.dp, if (selected) padSpec.accentColor else StudioBorder, RoundedCornerShape(6.dp))
-                                .clickable { onSelectTestLedPad(padIdx) }
-                                .padding(horizontal = 8.dp, vertical = 5.dp)
-                                .testTag("test_led_pad_$padIdx"),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(padSpec.accentColor)
-                            )
-                            Text(
-                                text = padSpec.padCode,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = if (selected) padSpec.accentColor else TextPrimary
-                            )
+                            rowPads.forEach { padSpec ->
+                                val padIdx = padSpec.index
+                                val selected = padIdx == testLedPadIndex
+                                Row(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(if (selected) padSpec.accentColor.copy(alpha = 0.24f) else StudioElevated)
+                                        .border(1.dp, if (selected) padSpec.accentColor else StudioBorder, RoundedCornerShape(6.dp))
+                                        .clickable { onSelectTestLedPad(padIdx) }
+                                        .padding(horizontal = 6.dp, vertical = 5.dp)
+                                        .testTag("test_led_pad_$padIdx"),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(7.dp)
+                                            .clip(CircleShape)
+                                            .background(padSpec.accentColor)
+                                    )
+                                    Text(
+                                        text = "${padSpec.padNumber}·${padSpec.shortName}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        color = if (selected) padSpec.accentColor else TextPrimary
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -452,7 +538,9 @@ fun MidiDeviceSheet(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    (listOf(PadLedColor.OFF) + PadLedColor.palette16).forEach { color ->
+                    val orderedColors = listOf(PadLedColor.OFF) +
+                        DrumPadCatalog.displayGridOrder.map { PadLedColor.forPad(it.index) }
+                    orderedColors.forEach { color ->
                         val selected = color == testLedColor
                         Row(
                             modifier = Modifier
@@ -569,6 +657,104 @@ fun MidiDeviceSheet(
                 }
             }
 
+            // 8-Knob CC Mapping Section (JP-1)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(StudioObsidian)
+                    .border(1.dp, StudioBorder, RoundedCornerShape(12.dp))
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Tune,
+                            contentDescription = null,
+                            tint = LedCyan,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Column {
+                            Text(
+                                text = "노브 매핑 (JP-1 노브 8개)",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = LedCyan
+                            )
+                            Text(
+                                text = "각 노브의 CC 번호와 제어할 기능을 선택하고 실시간 수치를 확인하세요",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextSecondary
+                            )
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(StudioElevated)
+                            .border(1.dp, StudioBorder, RoundedCornerShape(8.dp))
+                            .clickable(onClick = onResetKnobMappings)
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                            .testTag("midi_knob_reset_button"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "초기화",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextPrimary
+                        )
+                    }
+                }
+
+                // Live detected CC monitor for knobs
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(StudioElevated)
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "최근 노브(CC) 감지",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextSecondary
+                    )
+                    Text(
+                        text = if (lastCcEvent != null) {
+                            "CC #${lastCcEvent.controller} · 값 ${lastCcEvent.value}/127"
+                        } else {
+                            "JP-1 노브를 돌리면 자동 인식됩니다"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (lastCcEvent != null) LedLime else TextMuted
+                    )
+                }
+
+                knobMappings.forEach { slot ->
+                    KnobMappingCard(
+                        slot = slot,
+                        isLearning = learningKnobIndex == slot.knobIndex,
+                        onStartLearn = { onStartKnobLearn(slot.knobIndex) },
+                        onAdjustCc = { delta -> onAdjustKnobCc(slot.knobIndex, delta) },
+                        onSelectFunction = { fn -> onSelectKnobFunction(slot.knobIndex, fn) },
+                        onValueChange = { value -> onSetKnobValue(slot.knobIndex, value) }
+                    )
+                }
+            }
+
             // Per-Pad MIDI Learn
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
@@ -609,7 +795,7 @@ fun MidiDeviceSheet(
                                     horizontalAlignment = Alignment.CenterHorizontally
                                 ) {
                                     Text(
-                                        text = "${pad.padCode}·${pad.shortName}",
+                                        text = "${pad.padNumber}·${pad.shortName}",
                                         style = MaterialTheme.typography.labelSmall,
                                         fontWeight = FontWeight.Bold,
                                         color = if (isLearning) LedAmber else pad.accentColor
@@ -655,3 +841,218 @@ fun MidiDeviceSheet(
         }
     }
 }
+
+@Composable
+private fun KnobMappingCard(
+    slot: KnobMappingSlot,
+    isLearning: Boolean,
+    onStartLearn: () -> Unit,
+    onAdjustCc: (Int) -> Unit,
+    onSelectFunction: (KnobFunction) -> Unit,
+    onValueChange: (Int) -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val isActive = slot.function != KnobFunction.NONE
+    val formattedValue = slot.function.formatValue(slot.lastValue)
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(StudioElevated)
+            .border(
+                1.dp,
+                when {
+                    isLearning -> LedAmber
+                    isActive -> LedCyan.copy(alpha = 0.35f)
+                    else -> StudioBorder
+                },
+                RoundedCornerShape(10.dp)
+            )
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        // Row 1: Knob label + live value readout
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = slot.label,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+                color = if (isLearning) LedAmber else TextPrimary
+            )
+            Text(
+                text = "$formattedValue  (${slot.lastValue}/127)",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
+                color = if (isActive) LedLime else TextMuted
+            )
+        }
+
+        // Row 2: Function selector dropdown + CC number stepper + CC Learn button
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            // Function picker dropdown
+            Box(modifier = Modifier.weight(1f)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(StudioObsidian)
+                        .border(1.dp, StudioBorder, RoundedCornerShape(8.dp))
+                        .clickable { expanded = true }
+                        .padding(horizontal = 10.dp, vertical = 8.dp)
+                        .testTag("midi_knob_function_${slot.knobIndex}"),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = slot.function.label,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (isActive) LedCyan else TextSecondary,
+                        maxLines = 1
+                    )
+                    Icon(
+                        imageVector = Icons.Filled.ArrowDropDown,
+                        contentDescription = "${slot.label} 기능 선택",
+                        tint = TextSecondary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+
+                DropdownMenu(
+                    expanded = expanded,
+                    onDismissRequest = { expanded = false },
+                    modifier = Modifier.background(StudioPanel)
+                ) {
+                    KnobFunction.entries.forEach { fn ->
+                        DropdownMenuItem(
+                            text = {
+                                Column {
+                                    Text(
+                                        text = fn.label,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = if (fn == slot.function) FontWeight.Bold else FontWeight.Normal,
+                                        color = if (fn == slot.function) LedCyan else TextPrimary
+                                    )
+                                    Text(
+                                        text = fn.description,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = TextSecondary
+                                    )
+                                }
+                            },
+                            onClick = {
+                                expanded = false
+                                onSelectFunction(fn)
+                            }
+                        )
+                    }
+                }
+            }
+
+            // CC Number stepper: [- ] CC #XX [ +]
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                IconButton(
+                    onClick = { onAdjustCc(-1) },
+                    modifier = Modifier.testTag("midi_knob_cc_dec_${slot.knobIndex}")
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(StudioObsidian)
+                            .border(1.dp, StudioBorder, RoundedCornerShape(6.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Remove,
+                            contentDescription = "${slot.label} CC 번호 감소",
+                            tint = TextPrimary,
+                            modifier = Modifier.size(15.dp)
+                        )
+                    }
+                }
+
+                Text(
+                    text = "CC #${slot.ccNumber}",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = TextPrimary
+                )
+
+                IconButton(
+                    onClick = { onAdjustCc(1) },
+                    modifier = Modifier.testTag("midi_knob_cc_inc_${slot.knobIndex}")
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(StudioObsidian)
+                            .border(1.dp, StudioBorder, RoundedCornerShape(6.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Add,
+                            contentDescription = "${slot.label} CC 번호 증가",
+                            tint = TextPrimary,
+                            modifier = Modifier.size(15.dp)
+                        )
+                    }
+                }
+            }
+
+            // CC Learn button
+            Box(
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(if (isLearning) LedAmber.copy(alpha = 0.22f) else StudioObsidian)
+                    .border(
+                        1.dp,
+                        if (isLearning) LedAmber else StudioBorder,
+                        RoundedCornerShape(8.dp)
+                    )
+                    .clickable(onClick = onStartLearn)
+                    .padding(horizontal = 9.dp, vertical = 8.dp)
+                    .testTag("midi_knob_learn_${slot.knobIndex}"),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = if (isLearning) "돌리는 중…" else "CC 학습",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (isLearning) LedAmber else TextPrimary
+                )
+            }
+        }
+
+        // Row 3: Live value slider (both reflects physical knob rotation and allows manual touch control)
+        Slider(
+            value = slot.lastValue.toFloat(),
+            onValueChange = { onValueChange(it.toInt()) },
+            valueRange = 0f..127f,
+            colors = SliderDefaults.colors(
+                thumbColor = if (isActive) LedCyan else TextMuted,
+                activeTrackColor = if (isActive) LedCyan else TextMuted,
+                inactiveTrackColor = StudioObsidian
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("midi_knob_slider_${slot.knobIndex}")
+        )
+    }
+}
+

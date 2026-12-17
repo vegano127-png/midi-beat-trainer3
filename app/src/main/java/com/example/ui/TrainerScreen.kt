@@ -4,21 +4,27 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -26,6 +32,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.rhythm.AppPracticeMode
@@ -41,7 +50,11 @@ import com.example.ui.components.SongPracticeScreen
 import com.example.ui.components.TopStudioBar
 import com.example.ui.components.TrainerSettingsSheet
 import com.example.ui.components.TransportBar
+import com.example.ui.theme.LedCyan
+import com.example.ui.theme.LedLime
 import com.example.ui.theme.StudioObsidian
+import com.example.ui.theme.StudioPanel
+import com.example.ui.theme.TextPrimary
 
 @Composable
 fun TrainerScreen(
@@ -79,106 +92,108 @@ fun TrainerScreen(
         containerColor = StudioObsidian,
         contentWindowInsets = WindowInsets.safeDrawing
     ) { innerPadding ->
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(StudioObsidian)
                 .padding(innerPadding)
         ) {
-            AppModeBar(
-                currentMode = uiState.appMode,
-                onSelectMode = viewModel::setAppMode
-            )
+            Column(modifier = Modifier.fillMaxSize()) {
+                AppModeBar(
+                    currentMode = uiState.appMode,
+                    onSelectMode = viewModel::setAppMode
+                )
 
-            when (uiState.appMode) {
-                AppPracticeMode.MIDI_LEARNING -> {
-                    MidiLearningScreen(
-                        learnState = uiState.midiLearning,
-                        midiStatus = uiState.midiStatus,
-                        padStates = uiState.padStates,
-                        learningPadIndex = uiState.learningPadIndex,
-                        onSelectSubTab = viewModel::setMidiLearnSubTab,
-                        onOpenMidiSheet = { showMidiSheet = true },
-                        onPadDown = { padIndex -> viewModel.onPadPressed(padIndex) },
-                        onStartCcLearn = viewModel::startCcLearn,
-                        onAdjustBindingCcNumber = viewModel::adjustBindingCcNumber,
-                        onSetCcParamValue = viewModel::setCcParamValue,
-                        onResetCcMappings = viewModel::resetCcMappings,
-                        onSelectDifficulty = viewModel::selectMissionDifficulty,
-                        onSelectMission = viewModel::selectMission,
-                        onToggleMissionRunning = viewModel::toggleMissionRunning,
-                        onNextMission = viewModel::selectNextMission,
-                        onAdjustMissionBpm = viewModel::adjustMissionBpm,
-                        onToggleMissionMetronome = viewModel::toggleMissionMetronome,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f)
-                    )
-                }
-
-                AppPracticeMode.SONG_PRACTICE -> {
-                    SongPracticeScreen(
-                        uiState = uiState,
-                        onSelectSong = viewModel::selectPracticeSong,
-                        onToggleAccompaniment = viewModel::toggleSongAccompaniment,
-                        onToggleAutoPlay = viewModel::toggleAutoPlay,
-                        onTogglePlay = viewModel::togglePlayback,
-                        onAdjustBpm = viewModel::adjustBpm,
-                        onToggleMetronome = viewModel::toggleMetronome,
-                        onSelectDisplayMode = viewModel::setDisplayMode,
-                        onOpenMidiSheet = { showMidiSheet = true },
-                        onOpenTimingSettings = { showTimingSettingsSheet = true },
-                        onPadDown = { padIndex -> viewModel.onPadPressed(padIndex) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f)
-                    )
-                }
-
-                AppPracticeMode.DRUM_PRACTICE -> {
-                    if (uiState.displayMode == PlayDisplayMode.JP1) {
-                        // JP-1 Mode: Only a compact status bar + full-screen falling note highway
-                        Column(
+                when (uiState.appMode) {
+                    AppPracticeMode.MIDI_LEARNING -> {
+                        MidiLearningScreen(
+                            learnState = uiState.midiLearning,
+                            midiStatus = uiState.midiStatus,
+                            padStates = uiState.padStates,
+                            learningPadIndex = uiState.learningPadIndex,
+                            onSelectSubTab = viewModel::setMidiLearnSubTab,
+                            onOpenMidiSheet = { showMidiSheet = true },
+                            onPadDown = { padIndex -> viewModel.onPadPressed(padIndex) },
+                            onStartCcLearn = viewModel::startCcLearn,
+                            onAdjustBindingCcNumber = viewModel::adjustBindingCcNumber,
+                            onSetCcParamValue = viewModel::setCcParamValue,
+                            onResetCcMappings = viewModel::resetCcMappings,
+                            onSelectDifficulty = viewModel::selectMissionDifficulty,
+                            onSelectMission = viewModel::selectMission,
+                            onToggleMissionRunning = viewModel::toggleMissionRunning,
+                            onNextMission = viewModel::selectNextMission,
+                            onAdjustMissionBpm = viewModel::adjustMissionBpm,
+                            onToggleMissionMetronome = viewModel::toggleMissionMetronome,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .weight(1f)
-                                .padding(bottom = 8.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Jp1CompactStatusBar(
-                                midiStatus = uiState.midiStatus,
-                                isPlaying = uiState.isPlaying,
-                                stats = uiState.stats,
-                                lastJudgment = uiState.lastJudgment,
-                                currentMode = uiState.displayMode,
-                                noteSpeed = uiState.noteSpeed,
-                                onTogglePlay = viewModel::togglePlayback,
-                                onOpenMidiSheet = { showMidiSheet = true },
-                                onOpenTimingSettings = { showTimingSettingsSheet = true },
-                                onSelectMode = viewModel::setDisplayMode
-                            )
+                        )
+                    }
 
-                            RhythmHighway(
-                                isPlaying = uiState.isPlaying,
-                                isCountIn = uiState.isCountIn,
-                                isCustomChartMode = uiState.isCustomChartMode,
-                                isAutoPlayEnabled = uiState.isAutoPlayEnabled,
-                                chartElapsedMs = uiState.chartElapsedMs,
-                                chartDurationMs = uiState.chartDurationMs,
-                                fallingNotes = uiState.fallingNotes,
-                                lastJudgment = uiState.lastJudgment,
-                                padStates = uiState.padStates,
-                                hasBgmNotes = uiState.customChart?.bgmNotes?.isNotEmpty() == true,
-                                isBgaEnabled = uiState.isBgaEnabled,
-                                bgaBrightness = uiState.bgaBrightness,
-                                activeBgaImages = uiState.activeBgaImages,
-                                activeBgaVideoPath = uiState.activeBgaVideoPath,
+                    AppPracticeMode.SONG_PRACTICE -> {
+                        SongPracticeScreen(
+                            uiState = uiState,
+                            onSelectSong = viewModel::selectPracticeSong,
+                            onToggleAccompaniment = viewModel::toggleSongAccompaniment,
+                            onToggleAutoPlay = viewModel::toggleAutoPlay,
+                            onTogglePlay = viewModel::togglePlayback,
+                            onAdjustBpm = viewModel::adjustBpm,
+                            onToggleMetronome = viewModel::toggleMetronome,
+                            onSelectDisplayMode = viewModel::setDisplayMode,
+                            onOpenMidiSheet = { showMidiSheet = true },
+                            onOpenTimingSettings = { showTimingSettingsSheet = true },
+                            onPadDown = { padIndex -> viewModel.onPadPressed(padIndex) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f)
+                        )
+                    }
+
+                    AppPracticeMode.DRUM_PRACTICE -> {
+                        if (uiState.displayMode == PlayDisplayMode.JP1) {
+                            // JP-1 Mode: Compact status strip + nearly full-screen falling note highway
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .weight(1f)
-                            )
-                        }
-                    } else {
+                                    .padding(bottom = 2.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Jp1CompactStatusBar(
+                                    midiStatus = uiState.midiStatus,
+                                    isPlaying = uiState.isPlaying,
+                                    stats = uiState.stats,
+                                    lastJudgment = uiState.lastJudgment,
+                                    currentMode = uiState.displayMode,
+                                    noteSpeed = uiState.noteSpeed,
+                                    onTogglePlay = viewModel::togglePlayback,
+                                    onOpenMidiSheet = { showMidiSheet = true },
+                                    onOpenTimingSettings = { showTimingSettingsSheet = true },
+                                    onSelectMode = viewModel::setDisplayMode
+                                )
+
+                                RhythmHighway(
+                                    isPlaying = uiState.isPlaying,
+                                    isCountIn = uiState.isCountIn,
+                                    isCustomChartMode = uiState.isCustomChartMode,
+                                    isAutoPlayEnabled = uiState.isAutoPlayEnabled,
+                                    chartElapsedMs = uiState.chartElapsedMs,
+                                    chartDurationMs = uiState.chartDurationMs,
+                                    fallingNotes = uiState.fallingNotes,
+                                    lastJudgment = uiState.lastJudgment,
+                                    padStates = uiState.padStates,
+                                    hasBgmNotes = uiState.customChart?.bgmNotes?.isNotEmpty() == true,
+                                    isBgaEnabled = uiState.isBgaEnabled,
+                                    bgaBrightness = uiState.bgaBrightness,
+                                    activeBgaImages = uiState.activeBgaImages,
+                                    activeBgaVideoPath = uiState.activeBgaVideoPath,
+                                    isJp1Mode = true,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .weight(1f)
+                                )
+                            }
+                        } else {
                         // Phone Mode: Tall falling note highway + compact 16-pad grid at bottom
                         BoxWithConstraints(
                             modifier = Modifier
@@ -267,76 +282,110 @@ fun TrainerScreen(
                                     modifier = Modifier.fillMaxSize(),
                                     contentAlignment = Alignment.TopCenter
                                 ) {
-                                    Column(
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .widthIn(max = 680.dp)
+                                        .padding(bottom = 2.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    TopStudioBar(
+                                        midiStatus = uiState.midiStatus,
+                                        selectedPattern = uiState.selectedPattern,
+                                        availablePatterns = uiState.availablePatterns,
+                                        isCustomChartMode = uiState.isCustomChartMode,
+                                        customChart = uiState.customChart,
+                                        customAudioStatus = uiState.customAudioStatus,
+                                        displayMode = uiState.displayMode,
+                                        noteSpeed = uiState.noteSpeed,
+                                        onSelectDisplayMode = viewModel::setDisplayMode,
+                                        onSelectPattern = viewModel::selectPattern,
+                                        onOpenMidiSheet = { showMidiSheet = true },
+                                        onOpenChartSheet = { showChartSheet = true },
+                                        onOpenTimingSettings = { showTimingSettingsSheet = true }
+                                    )
+
+                                    TransportBar(
+                                        isPlaying = uiState.isPlaying,
+                                        bpm = uiState.bpm,
+                                        isMetronomeEnabled = uiState.isMetronomeEnabled,
+                                        currentBeatInBar = uiState.currentBeatInBar,
+                                        stats = uiState.stats,
+                                        onTogglePlay = viewModel::togglePlayback,
+                                        onAdjustBpm = viewModel::adjustBpm,
+                                        onToggleMetronome = viewModel::toggleMetronome
+                                    )
+
+                                    RhythmHighway(
+                                        isPlaying = uiState.isPlaying,
+                                        isCountIn = uiState.isCountIn,
+                                        isCustomChartMode = uiState.isCustomChartMode,
+                                        isAutoPlayEnabled = uiState.isAutoPlayEnabled,
+                                        chartElapsedMs = uiState.chartElapsedMs,
+                                        chartDurationMs = uiState.chartDurationMs,
+                                        fallingNotes = uiState.fallingNotes,
+                                        lastJudgment = uiState.lastJudgment,
+                                        padStates = uiState.padStates,
+                                        hasBgmNotes = uiState.customChart?.bgmNotes?.isNotEmpty() == true,
+                                        isBgaEnabled = uiState.isBgaEnabled,
+                                        bgaBrightness = uiState.bgaBrightness,
+                                        activeBgaImages = uiState.activeBgaImages,
+                                        activeBgaVideoPath = uiState.activeBgaVideoPath,
                                         modifier = Modifier
-                                            .fillMaxSize()
-                                            .widthIn(max = 620.dp)
-                                            .padding(bottom = 8.dp),
-                                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        TopStudioBar(
-                                            midiStatus = uiState.midiStatus,
-                                            selectedPattern = uiState.selectedPattern,
-                                            availablePatterns = uiState.availablePatterns,
-                                            isCustomChartMode = uiState.isCustomChartMode,
-                                            customChart = uiState.customChart,
-                                            customAudioStatus = uiState.customAudioStatus,
-                                            displayMode = uiState.displayMode,
-                                            noteSpeed = uiState.noteSpeed,
-                                            onSelectDisplayMode = viewModel::setDisplayMode,
-                                            onSelectPattern = viewModel::selectPattern,
-                                            onOpenMidiSheet = { showMidiSheet = true },
-                                            onOpenChartSheet = { showChartSheet = true },
-                                            onOpenTimingSettings = { showTimingSettingsSheet = true }
-                                        )
+                                            .fillMaxWidth()
+                                            .weight(0.68f)
+                                    )
 
-                                        TransportBar(
-                                            isPlaying = uiState.isPlaying,
-                                            bpm = uiState.bpm,
-                                            isMetronomeEnabled = uiState.isMetronomeEnabled,
-                                            currentBeatInBar = uiState.currentBeatInBar,
-                                            stats = uiState.stats,
-                                            onTogglePlay = viewModel::togglePlayback,
-                                            onAdjustBpm = viewModel::adjustBpm,
-                                            onToggleMetronome = viewModel::toggleMetronome
-                                        )
-
-                                        RhythmHighway(
-                                            isPlaying = uiState.isPlaying,
-                                            isCountIn = uiState.isCountIn,
-                                            isCustomChartMode = uiState.isCustomChartMode,
-                                            isAutoPlayEnabled = uiState.isAutoPlayEnabled,
-                                            chartElapsedMs = uiState.chartElapsedMs,
-                                            chartDurationMs = uiState.chartDurationMs,
-                                            fallingNotes = uiState.fallingNotes,
-                                            lastJudgment = uiState.lastJudgment,
-                                            padStates = uiState.padStates,
-                                            hasBgmNotes = uiState.customChart?.bgmNotes?.isNotEmpty() == true,
-                                            isBgaEnabled = uiState.isBgaEnabled,
-                                            bgaBrightness = uiState.bgaBrightness,
-                                            activeBgaImages = uiState.activeBgaImages,
-                                            activeBgaVideoPath = uiState.activeBgaVideoPath,
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .weight(0.60f)
-                                        )
-
-                                        DrumPadGrid(
-                                            padStates = uiState.padStates,
-                                            learningPadIndex = uiState.learningPadIndex,
-                                            onPadDown = { padIndex -> viewModel.onPadPressed(padIndex) },
-                                            compact = true,
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .weight(0.40f)
-                                        )
-
-                                        Spacer(modifier = Modifier.height(2.dp))
-                                    }
+                                    DrumPadGrid(
+                                        padStates = uiState.padStates,
+                                        learningPadIndex = uiState.learningPadIndex,
+                                        onPadDown = { padIndex -> viewModel.onPadPressed(padIndex) },
+                                        compact = true,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .weight(0.32f)
+                                    )
                                 }
                             }
                         }
                     }
+                }
+            }
+            }
+            }
+
+            // Live real-time knob feedback pill when turning any mapped JP-1 knob
+            uiState.midiLearning.liveKnobFeedback?.let { knobHud ->
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 50.dp)
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(StudioPanel.copy(alpha = 0.95f))
+                        .border(1.2.dp, LedCyan, RoundedCornerShape(20.dp))
+                        .padding(horizontal = 14.dp, vertical = 6.dp)
+                        .testTag("live_knob_feedback_pill"),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Tune,
+                        contentDescription = null,
+                        tint = LedCyan,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = "${knobHud.knobLabel} · ${knobHud.functionLabel}",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = TextPrimary
+                    )
+                    Text(
+                        text = "${knobHud.formattedValue} (${knobHud.rawValue}/127)",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = LedLime
+                    )
                 }
             }
         }
@@ -353,6 +402,9 @@ fun TrainerScreen(
             ledChannel = uiState.ledChannel,
             testLedPadIndex = uiState.testLedPadIndex,
             testLedColor = uiState.testLedColor,
+            knobMappings = uiState.midiLearning.knobMappings,
+            learningKnobIndex = uiState.midiLearning.learningKnobIndex,
+            lastCcEvent = uiState.midiLearning.lastCcEvent,
             onSelectPreset = viewModel::selectMidiPreset,
             onStartMidiLearn = viewModel::startMidiLearn,
             onToggleHardwareLed = viewModel::toggleHardwareLedEnabled,
@@ -361,10 +413,17 @@ fun TrainerScreen(
             onSelectTestLedPad = viewModel::selectTestLedPad,
             onSelectTestLedColor = viewModel::selectTestLedColor,
             onSendTestLed = viewModel::sendTestPadColor,
+            onTestAllPadColors = viewModel::testAllPadColors,
             onClearAllLeds = viewModel::clearAllHardwareLeds,
+            onStartKnobLearn = viewModel::startKnobLearn,
+            onAdjustKnobCc = viewModel::adjustKnobCcNumber,
+            onSelectKnobFunction = viewModel::setKnobFunction,
+            onSetKnobValue = viewModel::setKnobValue,
+            onResetKnobMappings = viewModel::resetKnobMappings,
             onRefreshDevices = viewModel::refreshMidiDevices,
             onDismiss = {
                 viewModel.startMidiLearn(null)
+                viewModel.startKnobLearn(null)
                 showMidiSheet = false
             }
         )

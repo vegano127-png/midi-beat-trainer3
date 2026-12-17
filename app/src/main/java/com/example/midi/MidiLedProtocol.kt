@@ -12,25 +12,33 @@ enum class PadLedColor(
 ) {
     OFF("끄기", 0, 0, 0, 0, 0xFF191F2CL),
 
-    // 16 distinct per-pad colors (P1..P16) synchronized 1:1 with on-screen pads
-    PAD_RED("빨강 (P1)", 5, 127, 23, 33, 0xFFFF2E43L),
-    PAD_ORANGE("주황 (P2)", 9, 127, 61, 13, 0xFFFF7A1AL),
-    PAD_YELLOW("노랑 (P3)", 13, 127, 112, 12, 0xFFFFE119L),
-    PAD_LIME("연두 (P4)", 17, 79, 127, 23, 0xFF9EFF2EL),
-    PAD_GREEN("초록 (P5)", 21, 0, 107, 45, 0xFF00D65BL),
-    PAD_TEAL("청록 (P6)", 33, 0, 114, 106, 0xFF00E5D4L),
-    PAD_SKY("하늘 (P7)", 37, 23, 98, 127, 0xFF2EC4FFL),
-    PAD_BLUE("파랑 (P8)", 45, 20, 49, 127, 0xFF2962FFL),
-    PAD_INDIGO("남색 (P9)", 47, 45, 53, 127, 0xFF5B6BFFL),
-    PAD_PURPLE("보라 (P10)", 49, 84, 42, 123, 0xFFA855F7L),
-    PAD_MAGENTA("자주 (P11)", 53, 108, 35, 119, 0xFFD946EFL),
-    PAD_PINK("분홍 (P12)", 57, 127, 38, 83, 0xFFFF4DA6L),
-    PAD_BROWN("갈색 (P13)", 11, 90, 52, 22, 0xFFB4692CL),
-    PAD_GRAY("회색 (P14)", 2, 74, 81, 92, 0xFF94A3B8L),
-    PAD_WHITE("흰색 (P15)", 3, 124, 125, 127, 0xFFF8FAFFL),
-    PAD_GOLD("금색 (P16)", 12, 127, 96, 3, 0xFFFFC107L),
+    // 16 distinct per-pad colors synchronized 1:1 with on-screen pads
+    // Top row (index 12..15):        Yellow family (4, 4, 4, 4)
+    // 2nd row from top (index 8..11): Green family (3, 3, 3, 3)
+    // 3rd row from top (index 4..7):  Blue family (2, 2, 2, 2)
+    // Bottom row (index 0..3):        Red family (1, 1, 1, 1)
+    PAD_RED("진한 빨강", 6, 100, 0, 15, 0xFFC8001EL),
+    PAD_COBALT("진한 파랑", 45, 11, 41, 115, 0xFF1652E6L),
+    PAD_DEEP_GREEN("진한 초록", 21, 11, 77, 35, 0xFF169B46L),
+    PAD_DEEP_YELLOW("진한 노랑", 13, 112, 84, 0, 0xFFE0A800L),
+
+    PAD_BRIGHT_RED("밝은 빨강", 5, 127, 18, 28, 0xFFFF2438L),
+    PAD_SKY_BLUE("하늘색", 37, 28, 94, 124, 0xFF38BDF8L),
+    PAD_BRIGHT_GREEN("밝은 초록", 20, 23, 115, 53, 0xFF2EE66BL),
+    PAD_BRIGHT_YELLOW("밝은 노랑", 12, 127, 117, 16, 0xFFFFEA20L),
+
+    PAD_ORANGE_RED("주황빛 빨강", 60, 127, 47, 19, 0xFFFF5E26L),
+    PAD_TEAL_BLUE("청록빛 파랑", 33, 0, 90, 108, 0xFF00B4D8L),
+    PAD_LIME_GREEN("연두빛 초록", 17, 70, 112, 17, 0xFF8CE022L),
+    PAD_ORANGE_YELLOW("주황빛 노랑", 9, 127, 76, 13, 0xFFFF981AL),
+
+    PAD_PINK_RED("분홍빛 빨강", 57, 127, 28, 60, 0xFFFF3878L),
+    PAD_INDIGO_BLUE("남색", 49, 39, 35, 114, 0xFF4F46E5L),
+    PAD_MINT_GREEN("청록빛 초록", 29, 7, 101, 80, 0xFF0ECBA0L),
+    PAD_CREAM_YELLOW("크림 노랑", 14, 127, 121, 64, 0xFFFFF380L),
 
     // Legacy aliases preserved for compatibility
+    PAD_GOLD("금색", 12, 127, 96, 3, 0xFFFFC107L),
     AMBER("호박", 9, 127, 45, 0, 0xFFFF6B2CL),
     CYAN("시안", 37, 0, 115, 127, 0xFF00E5FFL),
     LIME("라임", 21, 55, 127, 10, 0xFFA3FF47L),
@@ -40,22 +48,26 @@ enum class PadLedColor(
 
     companion object {
         val palette16: List<PadLedColor> = listOf(
+            // Bottom row (index 0..3): Red family (1, 1, 1, 1)
             PAD_RED,
-            PAD_ORANGE,
-            PAD_YELLOW,
-            PAD_LIME,
-            PAD_GREEN,
-            PAD_TEAL,
-            PAD_SKY,
-            PAD_BLUE,
-            PAD_INDIGO,
-            PAD_PURPLE,
-            PAD_MAGENTA,
-            PAD_PINK,
-            PAD_BROWN,
-            PAD_GRAY,
-            PAD_WHITE,
-            PAD_GOLD
+            PAD_BRIGHT_RED,
+            PAD_ORANGE_RED,
+            PAD_PINK_RED,
+            // 2nd row from bottom (index 4..7): Blue family (2, 2, 2, 2)
+            PAD_COBALT,
+            PAD_SKY_BLUE,
+            PAD_TEAL_BLUE,
+            PAD_INDIGO_BLUE,
+            // 3rd row from bottom (index 8..11): Green family (3, 3, 3, 3)
+            PAD_DEEP_GREEN,
+            PAD_BRIGHT_GREEN,
+            PAD_LIME_GREEN,
+            PAD_MINT_GREEN,
+            // Top row (index 12..15): Yellow family (4, 4, 4, 4)
+            PAD_DEEP_YELLOW,
+            PAD_BRIGHT_YELLOW,
+            PAD_ORANGE_YELLOW,
+            PAD_CREAM_YELLOW
         )
 
         fun forPad(padIndex: Int): PadLedColor {
@@ -65,9 +77,9 @@ enum class PadLedColor(
         fun forCategory(category: PadCategory): PadLedColor {
             return when (category) {
                 PadCategory.BASS -> PAD_RED
-                PadCategory.SNARE -> PAD_YELLOW
-                PadCategory.CYMBAL -> PAD_TEAL
-                PadCategory.TOM_FX -> PAD_PURPLE
+                PadCategory.SNARE -> PAD_COBALT
+                PadCategory.CYMBAL -> PAD_DEEP_GREEN
+                PadCategory.TOM_FX -> PAD_DEEP_YELLOW
             }
         }
     }

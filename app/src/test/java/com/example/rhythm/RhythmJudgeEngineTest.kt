@@ -75,4 +75,31 @@ class RhythmJudgeEngineTest {
         val hit2 = engine.registerHit(padIndex = 2, currentBeat = 1.18, bpm = 120)
         assertEquals(JudgmentType.MISS, hit2?.type)
     }
+
+    @Test
+    fun `judgment offset calibrates timing delta in both pattern and custom chart modes`() {
+        val engine = RhythmJudgeEngine()
+        engine.setPattern(simplePattern)
+        engine.setJudgmentOffsetMs(50) // +50ms offset
+
+        engine.update(currentBeat = -1.0, bpm = 120)
+        // Target beat 0.0 -> hit at -0.10 beats (-50ms), +50ms offset makes effective delta 0ms
+        val compensated = engine.registerHit(padIndex = 0, currentBeat = -0.10, bpm = 120)
+        assertNotNull(compensated)
+        assertEquals(JudgmentType.PERFECT, compensated?.type)
+        assertEquals(0, compensated?.deltaMs)
+
+        // Custom chart ms mode with -60ms offset
+        val chart = CustomChart(
+            name = "Offset Test",
+            notes = listOf(ChartNoteEntry(1000L, lane = 0, sound = "kick.wav")),
+            durationMs = 1000L
+        )
+        engine.setCustomChart(chart)
+        engine.setJudgmentOffsetMs(-60)
+        val msHit = engine.registerHitMs(padIndex = 0, currentTimeMs = 1060.0)
+        assertNotNull(msHit)
+        assertEquals(JudgmentType.PERFECT, msHit?.type)
+        assertEquals(0, msHit?.deltaMs)
+    }
 }

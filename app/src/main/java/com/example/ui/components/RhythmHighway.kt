@@ -22,7 +22,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -38,6 +40,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -47,20 +50,23 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.zIndex
 import com.example.R
-import com.example.midi.MidiMessageParser
 import com.example.rhythm.ActiveFallingNote
 import com.example.rhythm.DrumPadCatalog
 import com.example.rhythm.JudgmentFeedback
@@ -100,10 +106,12 @@ fun RhythmHighway(
     bgaBrightness: Float = 0.5f,
     activeBgaImages: List<ImageBitmap> = emptyList(),
     activeBgaVideoPath: String? = null,
+    isJp1Mode: Boolean = false,
     modifier: Modifier = Modifier
 ) {
-    val hitLineFraction = 0.80f
+    val hitLineFraction = if (isJp1Mode) 0.91f else 0.89f
     val showBgaLayer = isCustomChartMode && isBgaEnabled && (activeBgaImages.isNotEmpty() || activeBgaVideoPath != null)
+    val density = LocalDensity.current
 
     val burstScope = rememberCoroutineScope()
     val activeLaneBursts = remember { mutableStateListOf<ActiveLaneBurst>() }
@@ -179,19 +187,23 @@ fun RhythmHighway(
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp)
-            .clip(RoundedCornerShape(14.dp))
+            .padding(horizontal = if (isJp1Mode) 4.dp else 6.dp)
+            .clip(RoundedCornerShape(12.dp))
             .background(
                 Brush.verticalGradient(
                     colors = listOf(StudioObsidian, StudioPanel)
                 )
             )
-            .border(1.dp, StudioBorder, RoundedCornerShape(14.dp))
+            .border(1.dp, StudioBorder, RoundedCornerShape(12.dp))
             .testTag("rhythm_highway")
     ) {
         val laneWidth = maxWidth / 4f
         val highwayHeightPx = constraints.maxHeight.toFloat()
-        val hitLineYPx = highwayHeightPx * hitLineFraction
+        val bottomBufferPx = with(density) { (if (isJp1Mode) 26.dp else 24.dp).toPx() }
+        val hitLineYPx = minOf(
+            highwayHeightPx * hitLineFraction,
+            (highwayHeightPx - bottomBufferPx).coerceAtLeast(1f)
+        )
 
         // BGA background layer (Video + stacked image layers 04, 07, 55..60 + adjustable dark scrim)
         if (showBgaLayer) {
@@ -228,7 +240,7 @@ fun RhythmHighway(
         }
 
         // Compute each column's judgment line colors dynamically from the closest approaching note(s),
-        // falling back to bottom-row pad colors (P1..P4) when idle.
+        // falling back to bottom-row pad colors (1, Red family) when idle.
         val columnJudgmentColors: List<List<Color>> = remember(fallingNotes) {
             (0..3).map { col ->
                 val notesInCol = fallingNotes
@@ -263,8 +275,11 @@ fun RhythmHighway(
                 )
             }
 
-            val hitY = size.height * hitLineFraction
-            val receptorH = 16.dp.toPx()
+            val hitY = minOf(
+                size.height * hitLineFraction,
+                (size.height - bottomBufferPx).coerceAtLeast(1f)
+            )
+            val receptorH = 18.dp.toPx()
 
             // Beatmania IIDX style vertical Key Beams for pressed/lit pads per column
             for (c in 0..3) {
@@ -394,7 +409,7 @@ fun RhythmHighway(
 
                 // Receptor outline in active pad color
                 drawRoundRect(
-                    color = primaryColor.copy(alpha = 0.92f),
+                    color = primaryColor.copy(alpha = 0.94f),
                     topLeft = Offset(receptorLeft, hitY - receptorH / 2f),
                     size = Size(receptorW, receptorH),
                     cornerRadius = CornerRadius(5.dp.toPx(), 5.dp.toPx()),
@@ -589,64 +604,84 @@ fun RhythmHighway(
             buildPositionedNotes(fallingNotes)
         }
 
-        // Falling Note Blocks colored 1:1 with each target pad (P1..P16)
-        positionedNotes.forEach { item ->
-            val note = item.note
-            val padSpec = DrumPadCatalog.pads.getOrNull(note.padIndex) ?: return@forEach
-            val noteY = (note.progress * hitLineYPx).roundToInt() - 32
-            val label = if (!note.soundName.isNullOrBlank()) {
-                val stem = note.soundName.substringAfterLast('/').substringBeforeLast('.')
-                val friendly = formatBuiltInNoteStem(stem)
-                "${padSpec.padCode}·$friendly"
-            } else {
-                "${padSpec.padCode}·${padSpec.shortName}"
-            }
-            val padColor = padSpec.accentColor
-            val isBrightColor = padColor.luminance() > 0.45f
-            val borderColor = if (padColor.luminance() > 0.82f) Color(0xFF1A1F2B) else Color.White.copy(alpha = 0.9f)
-            val textColor = if (isBrightColor) Color(0xFF0A0E16) else Color.White
-            val slotWidth = laneWidth / item.subCount.toFloat()
+        // Falling Note Blocks colored 1:1 with each target pad, rendered above judgment bar
+        // with centered bold white stroked row number (1..4 bottom-to-top) so nothing fades near hitY.
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .clipToBounds()
+                .zIndex(2f)
+        ) {
+            positionedNotes.forEach { item ->
+                val note = item.note
+                val padSpec = DrumPadCatalog.pads.getOrNull(note.padIndex) ?: return@forEach
+                val noteHeight = when {
+                    item.subCount > 1 -> 38.dp
+                    isJp1Mode -> 46.dp
+                    else -> 42.dp
+                }
+                val noteHeightPx = with(density) { noteHeight.toPx() }
+                val noteY = (note.progress * hitLineYPx - noteHeightPx / 2f).roundToInt()
+                val padNumber = padSpec.padNumber
+                val padColor = padSpec.accentColor
+                val borderColor = if (padColor.luminance() > 0.55f) Color(0xFF0B0F17) else Color.White.copy(alpha = 0.94f)
+                val slotWidth = laneWidth / item.subCount.toFloat()
 
-            Box(
-                modifier = Modifier
-                    .width(slotWidth)
-                    .offset {
-                        IntOffset(
-                            x = (padSpec.column * laneWidth.toPx() + item.subIndex * slotWidth.toPx()).roundToInt(),
-                            y = noteY
-                        )
-                    }
-                    .padding(horizontal = if (item.subCount > 1) 2.dp else 5.dp)
-            ) {
+                val badgeSize = when {
+                    item.subCount > 1 -> 28.dp
+                    isJp1Mode -> 36.dp
+                    else -> 32.dp
+                }
+                val numberFontSize = when {
+                    item.subCount > 1 -> 18.sp
+                    isJp1Mode -> 25.sp
+                    else -> 23.sp
+                }
+                val numberStrokePx = with(density) { 4.6.dp.toPx() }
+
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .shadow(elevation = 6.dp, shape = RoundedCornerShape(8.dp))
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(Color(0xFF0A0E16))
-                        .background(padColor.copy(alpha = 0.92f))
-                        .border(1.8.dp, borderColor, RoundedCornerShape(8.dp))
-                        .padding(vertical = 4.dp, horizontal = 4.dp),
-                    contentAlignment = Alignment.Center
+                        .width(slotWidth)
+                        .height(noteHeight)
+                        .offset {
+                            IntOffset(
+                                x = (padSpec.column * laneWidth.toPx() + item.subIndex * slotWidth.toPx()).roundToInt(),
+                                y = noteY
+                            )
+                        }
+                        .padding(horizontal = if (item.subCount > 1) 2.dp else 4.dp)
+                        .testTag("falling_note_pad_${padSpec.index}")
                 ) {
-                    Text(
-                        text = label,
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            shadow = if (isBrightColor) {
-                                null
-                            } else {
-                                Shadow(
-                                    color = Color.Black.copy(alpha = 0.75f),
-                                    offset = Offset(0f, 1.5f),
-                                    blurRadius = 3f
-                                )
-                            }
-                        ),
-                        fontWeight = FontWeight.ExtraBold,
-                        color = textColor,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .shadow(elevation = 6.dp, shape = RoundedCornerShape(9.dp))
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(Color(0xFF070A10))
+                            .background(padColor)
+                            .border(2.dp, borderColor, RoundedCornerShape(9.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        // Centered row number badge (1..4): semi-transparent dark circle + thick black outline + bright white text
+                        Box(
+                            modifier = Modifier
+                                .size(badgeSize)
+                                .clip(CircleShape)
+                                .background(Color(0xFF04060A).copy(alpha = 0.84f))
+                                .border(1.2.dp, Color.Black.copy(alpha = 0.85f), CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            OutlinedNoteText(
+                                text = "$padNumber",
+                                style = TextStyle(
+                                    fontSize = numberFontSize,
+                                    lineHeight = numberFontSize,
+                                    fontWeight = FontWeight.Black
+                                ),
+                                strokeWidthPx = numberStrokePx
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -658,6 +693,7 @@ fun RhythmHighway(
                 color = LedCyan,
                 modifier = Modifier
                     .align(Alignment.TopEnd)
+                    .zIndex(4f)
                     .padding(8.dp)
                     .clip(RoundedCornerShape(6.dp))
                     .background(StudioObsidian.copy(alpha = 0.85f))
@@ -671,6 +707,7 @@ fun RhythmHighway(
             Column(
                 modifier = Modifier
                     .align(Alignment.Center)
+                    .zIndex(4f)
                     .clip(RoundedCornerShape(10.dp))
                     .background(if (showBgaLayer) StudioObsidian.copy(alpha = 0.72f) else Color.Transparent)
                     .padding(horizontal = 14.dp, vertical = 8.dp),
@@ -697,6 +734,7 @@ fun RhythmHighway(
                 color = LedAmber,
                 modifier = Modifier
                     .align(Alignment.Center)
+                    .zIndex(4f)
                     .clip(RoundedCornerShape(8.dp))
                     .background(StudioObsidian.copy(alpha = 0.85f))
                     .padding(horizontal = 12.dp, vertical = 6.dp)
@@ -737,6 +775,7 @@ fun RhythmHighway(
             Box(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
+                    .zIndex(4f)
                     .padding(top = 10.dp)
                     .graphicsLayer {
                         scaleX = bannerPopScale.value
@@ -955,35 +994,36 @@ private fun applyCenterCropTransform(textureView: TextureView, videoWidth: Int, 
     textureView.setTransform(matrix)
 }
 
-private fun formatBuiltInNoteStem(stem: String): String {
-    val lower = stem.lowercase()
-    return when {
-        lower.startsWith("piano_") -> {
-            val midi = lower.removePrefix("piano_").toIntOrNull()
-            if (midi != null) "피아노 ${MidiMessageParser.noteName(midi)}" else stem
-        }
-        lower.startsWith("cello_") -> {
-            val midi = lower.removePrefix("cello_").toIntOrNull()
-            if (midi != null) "첼로 ${MidiMessageParser.noteName(midi)}" else stem
-        }
-        lower.startsWith("bass_") -> {
-            val midi = lower.removePrefix("bass_").toIntOrNull()
-            if (midi != null) "베이스 ${MidiMessageParser.noteName(midi)}" else stem
-        }
-        lower == "drum_kick" -> "킥"
-        lower == "drum_rim" -> "림샷"
-        lower == "drum_snare" -> "스네어"
-        lower == "drum_clap" -> "클랩"
-        lower == "drum_chh" -> "닫힌햇"
-        lower == "drum_ohh" -> "열린햇"
-        lower == "drum_low_tom" -> "로우탐"
-        lower == "drum_mid_tom" -> "미드탐"
-        lower == "drum_high_tom" -> "하이탐"
-        lower == "drum_crash" -> "크래시"
-        lower == "drum_ride" -> "라이드"
-        lower == "drum_cowbell" -> "카우벨"
-        lower == "drum_shaker" -> "셰이커"
-        else -> stem
+@Composable
+private fun OutlinedNoteText(
+    text: String,
+    style: TextStyle,
+    strokeWidthPx: Float
+) {
+    Box(contentAlignment = Alignment.Center) {
+        Text(
+            text = text,
+            style = style.copy(
+                color = Color(0xFF020408),
+                drawStyle = Stroke(
+                    width = strokeWidthPx,
+                    join = StrokeJoin.Round
+                )
+            ),
+            maxLines = 1
+        )
+        Text(
+            text = text,
+            style = style.copy(
+                color = Color.White,
+                shadow = Shadow(
+                    color = Color.Black.copy(alpha = 0.92f),
+                    offset = Offset(0f, 1.5f),
+                    blurRadius = 2.5f
+                )
+            ),
+            maxLines = 1
+        )
     }
 }
 

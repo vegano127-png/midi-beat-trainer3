@@ -57,6 +57,8 @@ interface SoundEngine {
     fun setMasterVolume(normalized: Float) {}
     fun setDrumPitchRatio(pitchRatio: Float) {}
     fun setFilterBrightness(normalized: Float) {}
+    fun setMetronomeVolume(normalized: Float) {}
+    fun setBgmVolume(normalized: Float) {}
     fun release()
 }
 
@@ -130,6 +132,10 @@ class AudioTrackDrumEngine(
     private var dspPitchRatio: Float = 1.0f
     @Volatile
     private var dspFilterBrightness: Float = 1.0f // 0.0 (dark LP) .. 1.0 (bright open)
+    @Volatile
+    private var dspMetronomeVolume: Float = 1.0f
+    @Volatile
+    private var dspBgmVolume: Float = 1.0f
 
     private val clockAnchor: AtomicReference<ClockAnchor>
     private var audioTrack: AudioTrack? = null
@@ -587,6 +593,14 @@ class AudioTrackDrumEngine(
         dspFilterBrightness = normalized.coerceIn(0f, 1f)
     }
 
+    override fun setMetronomeVolume(normalized: Float) {
+        dspMetronomeVolume = normalized.coerceIn(0f, 1f)
+    }
+
+    override fun setBgmVolume(normalized: Float) {
+        dspBgmVolume = normalized.coerceIn(0f, 1f)
+    }
+
     override fun playPad(padIndex: Int, velocity: Int) {
         if (padIndex !in 0..15) return
         val sample = padSamples[padIndex] ?: return
@@ -605,14 +619,18 @@ class AudioTrackDrumEngine(
     override fun playMetronome(accent: Boolean) {
         val sample = if (accent) metronomeAccentSample else metronomeTickSample
         sample ?: return
-        val gain = if (accent) 0.72f else 0.48f
+        val vol = dspMetronomeVolume.coerceIn(0f, 1f)
+        if (vol <= 0.001f) return
+        val gain = (if (accent) 0.72f else 0.48f) * vol
         immediateQueue.add(PendingTrigger(sample = sample, gain = gain, targetFrame = 0L, applyPitchDsp = false))
     }
 
     override fun scheduleMetronomeAtAudioTimeNs(targetAudioTimeNs: Long, accent: Boolean) {
         val sample = if (accent) metronomeAccentSample else metronomeTickSample
         sample ?: return
-        val gain = if (accent) 0.72f else 0.48f
+        val vol = dspMetronomeVolume.coerceIn(0f, 1f)
+        if (vol <= 0.001f) return
+        val gain = (if (accent) 0.72f else 0.48f) * vol
         val targetFrame = audioTimeNsToFrame(targetAudioTimeNs)
         scheduledIncoming.add(PendingTrigger(sample = sample, gain = gain, targetFrame = targetFrame, applyPitchDsp = false))
     }
@@ -636,7 +654,9 @@ class AudioTrackDrumEngine(
         velocity: Int
     ) {
         val sample = resolveCustomSample(soundName) ?: return
-        val gain = (velocity / 127f).coerceIn(0.25f, 1.0f)
+        val vol = dspBgmVolume.coerceIn(0f, 1f)
+        if (vol <= 0.001f) return
+        val gain = (velocity / 127f).coerceIn(0.25f, 1.0f) * vol
         val targetFrame = audioTimeNsToFrame(targetAudioTimeNs)
         scheduledIncoming.add(PendingTrigger(sample = sample, gain = gain, targetFrame = targetFrame, applyPitchDsp = false))
     }

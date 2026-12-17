@@ -140,6 +140,7 @@ data class DrumTrainerUiState(
     val noteSpeed: Float = 1.0f,
     val lookaheadMs: Int = 1750,
     val judgmentWindows: JudgmentWindows = JudgmentWindows(),
+    val judgmentOffsetMs: Int = 0,
     val isMetronomeEnabled: Boolean = true,
     val currentBeatInBar: Int = 0,
     val isCountIn: Boolean = false,

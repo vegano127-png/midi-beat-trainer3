@@ -66,11 +66,11 @@ fun Jp1CompactStatusBar(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 6.dp)
-            .clip(RoundedCornerShape(10.dp))
+            .padding(horizontal = 6.dp, vertical = 2.dp)
+            .clip(RoundedCornerShape(9.dp))
             .background(StudioPanel)
-            .border(1.dp, StudioBorder, RoundedCornerShape(10.dp))
-            .padding(horizontal = 8.dp, vertical = 6.dp)
+            .border(1.dp, StudioBorder, RoundedCornerShape(9.dp))
+            .padding(horizontal = 6.dp, vertical = 3.dp)
             .testTag("jp1_compact_status_bar"),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically

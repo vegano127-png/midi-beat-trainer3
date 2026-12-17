@@ -85,8 +85,8 @@ fun SongPracticeScreen(
         Column(
             modifier = modifier
                 .fillMaxSize()
-                .padding(bottom = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+                .padding(bottom = 2.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             Jp1CompactStatusBar(
                 midiStatus = uiState.midiStatus,
@@ -101,13 +101,13 @@ fun SongPracticeScreen(
                 onSelectMode = onSelectDisplayMode
             )
 
-            // Compact song bar in JP-1 mode so user can still switch songs cleanly
+            // Compact song bar in JP-1 mode so user can switch songs cleanly
             SongSelectorCompactRow(
                 selectedSong = selectedSong,
                 isAccompanimentEnabled = uiState.songPractice.isAccompanimentEnabled,
                 onOpenSongPicker = { showSongPickerSheet = true },
                 onToggleAccompaniment = onToggleAccompaniment,
-                modifier = Modifier.padding(horizontal = 12.dp)
+                modifier = Modifier.padding(horizontal = 6.dp)
             )
 
             RhythmHighway(
@@ -120,6 +120,7 @@ fun SongPracticeScreen(
                 fallingNotes = uiState.fallingNotes,
                 lastJudgment = uiState.lastJudgment,
                 padStates = uiState.padStates,
+                isJp1Mode = true,
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
@@ -129,10 +130,10 @@ fun SongPracticeScreen(
         Column(
             modifier = modifier
                 .fillMaxSize()
-                .padding(bottom = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+                .padding(bottom = 2.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
-            // Top controls row: Song Picker + Accompaniment + Speed + MIDI + Phone/JP-1 toggle
+            // Top controls row: Song metadata strip + single compact action row
             SongTopControlsBar(
                 uiState = uiState,
                 selectedSong = selectedSong,
@@ -166,7 +167,7 @@ fun SongPracticeScreen(
                 padStates = uiState.padStates,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(0.60f)
+                    .weight(0.68f)
             )
 
             DrumPadGrid(
@@ -176,7 +177,7 @@ fun SongPracticeScreen(
                 compact = true,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(0.40f)
+                    .weight(0.32f)
             )
         }
     }
@@ -213,23 +214,52 @@ private fun SongTopControlsBar(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 2.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
+            .padding(horizontal = 8.dp, vertical = 1.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {
+        // Slim 1-line metadata header
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 2.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            val meta = if (selectedSong != null) {
+                "${selectedSong.category.label} · ${selectedSong.difficulty.label} · ${selectedSong.chart.notes.size}노트"
+            } else {
+                "총 ${uiState.songPractice.songs.size}곡 내장"
+            }
+            Text(
+                text = meta,
+                style = MaterialTheme.typography.labelSmall,
+                color = LedLime,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = connectedDevice?.name?.let { "$it 연결됨" } ?: "터치 또는 MIDI 입력",
+                style = MaterialTheme.typography.labelSmall,
+                color = if (connectedDevice != null) LedCyan else TextSecondary,
+                maxLines = 1
+            )
+        }
+
+        // Single compact action row
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Row(
                 modifier = Modifier
                     .weight(1f)
                     .minimumInteractiveComponentSize()
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(RoundedCornerShape(8.dp))
                     .background(StudioPanel)
-                    .border(1.dp, LedLime.copy(alpha = 0.7f), RoundedCornerShape(10.dp))
+                    .border(1.dp, LedLime.copy(alpha = 0.7f), RoundedCornerShape(8.dp))
                     .clickable(onClick = onOpenSongPicker)
-                    .padding(horizontal = 10.dp, vertical = 7.dp)
+                    .padding(horizontal = 7.dp, vertical = 5.dp)
                     .testTag("song_picker_button"),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
@@ -237,78 +267,58 @@ private fun SongTopControlsBar(
                 Row(
                     modifier = Modifier.weight(1f),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Filled.LibraryMusic,
                         contentDescription = "연습곡 선택",
                         tint = LedLime,
-                        modifier = Modifier.size(16.dp)
+                        modifier = Modifier.size(14.dp)
                     )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = selectedSong?.title ?: "연습곡을 선택하세요",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = TextPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        val meta = if (selectedSong != null) {
-                            "${selectedSong.category.label} · ${selectedSong.difficulty.label} · ${selectedSong.chart.notes.size}노트"
-                        } else {
-                            "총 ${uiState.songPractice.songs.size}곡 내장"
-                        }
-                        Text(
-                            text = meta,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = TextSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+                    Text(
+                        text = selectedSong?.title ?: "곡 선택",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
                 Icon(
                     imageVector = Icons.Filled.KeyboardArrowDown,
                     contentDescription = "곡 목록 열기",
                     tint = LedLime,
-                    modifier = Modifier.size(18.dp)
+                    modifier = Modifier.size(15.dp)
                 )
             }
-        }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
             // Accompaniment toggle
             Row(
                 modifier = Modifier
                     .minimumInteractiveComponentSize()
-                    .clip(RoundedCornerShape(9.dp))
+                    .clip(RoundedCornerShape(8.dp))
                     .background(
                         if (uiState.songPractice.isAccompanimentEnabled) LedLime.copy(alpha = 0.14f) else StudioElevated
                     )
                     .border(
                         1.dp,
                         if (uiState.songPractice.isAccompanimentEnabled) LedLime else StudioBorder,
-                        RoundedCornerShape(9.dp)
+                        RoundedCornerShape(8.dp)
                     )
                     .clickable(onClick = onToggleAccompaniment)
-                    .padding(horizontal = 9.dp, vertical = 6.dp)
+                    .padding(horizontal = 7.dp, vertical = 5.dp)
                     .testTag("song_accompaniment_toggle"),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 Icon(
                     imageVector = Icons.Filled.MusicNote,
                     contentDescription = "반주 켜기/끄기",
                     tint = if (uiState.songPractice.isAccompanimentEnabled) LedLime else TextMuted,
-                    modifier = Modifier.size(15.dp)
+                    modifier = Modifier.size(13.dp)
                 )
                 Text(
-                    text = if (uiState.songPractice.isAccompanimentEnabled) "반주 켜짐" else "반주 꺼짐",
+                    text = if (uiState.songPractice.isAccompanimentEnabled) "반주" else "무음",
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.Bold,
                     color = if (uiState.songPractice.isAccompanimentEnabled) LedLime else TextSecondary
@@ -324,20 +334,20 @@ private fun SongTopControlsBar(
             Row(
                 modifier = Modifier
                     .minimumInteractiveComponentSize()
-                    .clip(RoundedCornerShape(9.dp))
+                    .clip(RoundedCornerShape(8.dp))
                     .background(StudioElevated)
-                    .border(1.dp, StudioBorder, RoundedCornerShape(9.dp))
+                    .border(1.dp, StudioBorder, RoundedCornerShape(8.dp))
                     .clickable(onClick = onOpenTimingSettings)
-                    .padding(horizontal = 8.dp, vertical = 6.dp)
+                    .padding(horizontal = 6.dp, vertical = 5.dp)
                     .testTag("song_timing_settings_button"),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 Icon(
                     imageVector = Icons.Filled.Speed,
                     contentDescription = "속도 및 판정 설정",
                     tint = LedCyan,
-                    modifier = Modifier.size(15.dp)
+                    modifier = Modifier.size(13.dp)
                 )
                 Text(
                     text = speedLabel,
@@ -350,20 +360,19 @@ private fun SongTopControlsBar(
             // USB MIDI settings
             Row(
                 modifier = Modifier
-                    .weight(1f)
                     .minimumInteractiveComponentSize()
-                    .clip(RoundedCornerShape(9.dp))
+                    .clip(RoundedCornerShape(8.dp))
                     .background(if (connectedDevice != null) LedCyan.copy(alpha = 0.14f) else StudioElevated)
-                    .border(1.dp, if (connectedDevice != null) LedCyan else StudioBorder, RoundedCornerShape(9.dp))
+                    .border(1.dp, if (connectedDevice != null) LedCyan else StudioBorder, RoundedCornerShape(8.dp))
                     .clickable(onClick = onOpenMidiSheet)
-                    .padding(horizontal = 8.dp, vertical = 6.dp)
+                    .padding(horizontal = 6.dp, vertical = 5.dp)
                     .testTag("song_midi_settings_button"),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
             ) {
                 Box(
                     modifier = Modifier
-                        .size(7.dp)
+                        .size(6.dp)
                         .clip(CircleShape)
                         .background(if (connectedDevice != null) LedLime else TextMuted)
                 )
@@ -371,22 +380,21 @@ private fun SongTopControlsBar(
                     imageVector = Icons.Filled.Usb,
                     contentDescription = "MIDI 설정",
                     tint = if (connectedDevice != null) LedCyan else LedAmber,
-                    modifier = Modifier.size(14.dp)
+                    modifier = Modifier.size(13.dp)
                 )
                 Text(
-                    text = connectedDevice?.name ?: "MIDI 설정",
+                    text = connectedDevice?.name?.take(6) ?: "MIDI",
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.Bold,
                     color = TextPrimary,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
+                    overflow = TextOverflow.Ellipsis
                 )
                 Icon(
                     imageVector = Icons.Filled.Tune,
                     contentDescription = null,
                     tint = TextSecondary,
-                    modifier = Modifier.size(13.dp)
+                    modifier = Modifier.size(12.dp)
                 )
             }
 
@@ -408,25 +416,25 @@ private fun SongSelectorCompactRow(
 ) {
     Row(
         modifier = modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Row(
             modifier = Modifier
                 .weight(1f)
                 .minimumInteractiveComponentSize()
-                .clip(RoundedCornerShape(9.dp))
+                .clip(RoundedCornerShape(8.dp))
                 .background(StudioPanel)
-                .border(1.dp, LedLime.copy(alpha = 0.6f), RoundedCornerShape(9.dp))
+                .border(1.dp, LedLime.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
                 .clickable(onClick = onOpenSongPicker)
-                .padding(horizontal = 10.dp, vertical = 7.dp)
+                .padding(horizontal = 8.dp, vertical = 4.dp)
                 .testTag("jp1_song_picker_button"),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
                 text = selectedSong?.let { "${it.title} (${it.difficulty.label})" } ?: "연습곡 선택",
-                style = MaterialTheme.typography.labelMedium,
+                style = MaterialTheme.typography.labelSmall,
                 fontWeight = FontWeight.Bold,
                 color = TextPrimary,
                 maxLines = 1,
@@ -437,18 +445,18 @@ private fun SongSelectorCompactRow(
                 imageVector = Icons.Filled.KeyboardArrowDown,
                 contentDescription = "연습곡 선택",
                 tint = LedLime,
-                modifier = Modifier.size(16.dp)
+                modifier = Modifier.size(15.dp)
             )
         }
 
         Row(
             modifier = Modifier
                 .minimumInteractiveComponentSize()
-                .clip(RoundedCornerShape(9.dp))
+                .clip(RoundedCornerShape(8.dp))
                 .background(if (isAccompanimentEnabled) LedLime.copy(alpha = 0.14f) else StudioElevated)
-                .border(1.dp, if (isAccompanimentEnabled) LedLime else StudioBorder, RoundedCornerShape(9.dp))
+                .border(1.dp, if (isAccompanimentEnabled) LedLime else StudioBorder, RoundedCornerShape(8.dp))
                 .clickable(onClick = onToggleAccompaniment)
-                .padding(horizontal = 10.dp, vertical = 7.dp),
+                .padding(horizontal = 8.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(

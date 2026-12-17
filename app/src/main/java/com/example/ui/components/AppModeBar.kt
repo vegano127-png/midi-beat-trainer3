@@ -44,13 +44,13 @@ fun AppModeBar(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 4.dp)
-            .clip(RoundedCornerShape(12.dp))
+            .padding(horizontal = 8.dp, vertical = 2.dp)
+            .clip(RoundedCornerShape(10.dp))
             .background(StudioPanel)
-            .border(1.dp, StudioBorder, RoundedCornerShape(12.dp))
-            .padding(4.dp)
+            .border(1.dp, StudioBorder, RoundedCornerShape(10.dp))
+            .padding(2.dp)
             .testTag("app_mode_bar"),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         AppPracticeMode.entries.forEach { mode ->
@@ -70,10 +70,10 @@ fun AppModeBar(
                 modifier = Modifier
                     .weight(1f)
                     .minimumInteractiveComponentSize()
-                    .clip(RoundedCornerShape(9.dp))
+                    .clip(RoundedCornerShape(8.dp))
                     .background(if (selected) accent else StudioElevated)
                     .clickable { onSelectMode(mode) }
-                    .padding(horizontal = 6.dp, vertical = 8.dp)
+                    .padding(horizontal = 4.dp, vertical = 5.dp)
                     .testTag("app_mode_${mode.name.lowercase()}"),
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically
@@ -82,7 +82,7 @@ fun AppModeBar(
                     imageVector = icon,
                     contentDescription = mode.label,
                     tint = if (selected) StudioObsidian else accent,
-                    modifier = Modifier.size(15.dp)
+                    modifier = Modifier.size(14.dp)
                 )
                 Text(
                     text = " ${mode.label}",

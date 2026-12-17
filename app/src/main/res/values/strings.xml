@@ -55,9 +55,11 @@
     <string name="cd_toggle_metronome">메트로놈 클릭 켜기/끄기</string>
     <string name="cd_refresh_midi">MIDI 기기 새로고침</string>
     <string name="midi_led_header">JP-1 RGB 패드 조명</string>
-    <string name="midi_led_subtitle">화면 P1~P16 패드와 1:1 같은 색상을 표시하고 누를 때 밝게 깜빡입니다</string>
+    <string name="midi_led_subtitle">화면 16개 패드와 1:1 같은 색상을 표시하고 누를 때 밝게 깜빡입니다</string>
     <string name="label_led_channel">LED MIDI 채널</string>
     <string name="midi_led_test_label">단일 패드 색상 테스트</string>
+    <string name="action_test_all_pad_colors">패드 색상 테스트</string>
+    <string name="desc_test_all_pad_colors">16개 패드 색상을 JP-1 하드웨어 LED와 화면에 1:1로 점등하여 확인합니다</string>
     <string name="action_send_test_led">테스트 색상 전송</string>
     <string name="action_all_leds_off">전체 끄기</string>
     <string name="action_midi_settings">MIDI 설정</string>

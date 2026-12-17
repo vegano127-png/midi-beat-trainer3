@@ -49,6 +49,8 @@ class RhythmJudgeEngine(
         private set
     var earlyMissWindowMs: Double = initialEarlyMissWindowMs
         private set
+    var judgmentOffsetMs: Int = 0
+        private set
 
     private var pattern: DrumPattern = StarterPatterns.all.first()
     private var customChart: CustomChart? = null
@@ -73,6 +75,10 @@ class RhythmJudgeEngine(
         perfectWindowMs = windows.perfectMs.toDouble()
         goodWindowMs = windows.goodMs.toDouble()
         earlyMissWindowMs = windows.missMs.toDouble()
+    }
+
+    fun setJudgmentOffsetMs(offsetMs: Int) {
+        judgmentOffsetMs = offsetMs.coerceIn(-150, 150)
     }
 
     fun setPattern(newPattern: DrumPattern) {
@@ -152,7 +158,8 @@ class RhythmJudgeEngine(
                 iterator.remove()
                 continue
             }
-            val timeUntilHitMs = (note.targetPosition - currentBeat) * msPerBeat
+            val effectiveBeat = currentBeat + (judgmentOffsetMs / msPerBeat)
+            val timeUntilHitMs = (note.targetPosition - effectiveBeat) * msPerBeat
             if (timeUntilHitMs < -goodWindowMs) {
                 note.resolved = true
                 stats = recordJudgment(stats, JudgmentType.MISS)
@@ -176,6 +183,7 @@ class RhythmJudgeEngine(
     fun registerHit(padIndex: Int, currentBeat: Double, bpm: Int): JudgmentFeedback? {
         if (isCustomMode) return null
         val msPerBeat = 60_000.0 / bpm.coerceAtLeast(30)
+        val effectiveBeat = currentBeat + (judgmentOffsetMs / msPerBeat)
 
         var bestCandidate: TrackedNote? = null
         var bestAbsDelta = Double.MAX_VALUE
@@ -183,7 +191,7 @@ class RhythmJudgeEngine(
 
         for (note in trackedNotes) {
             if (note.resolved || note.padIndex != padIndex) continue
-            val signedDeltaMs = (currentBeat - note.targetPosition) * msPerBeat
+            val signedDeltaMs = (effectiveBeat - note.targetPosition) * msPerBeat
             val absDelta = abs(signedDeltaMs)
             if (absDelta <= earlyMissWindowMs && absDelta < bestAbsDelta) {
                 bestAbsDelta = absDelta
@@ -293,7 +301,7 @@ class RhythmJudgeEngine(
                         wasAudioPreScheduled = note.audioScheduled
                     )
                 )
-            } else if (!autoPlay && timeUntilHitMs < -goodWindowMs) {
+            } else if (!autoPlay && (note.targetPosition - (currentTimeMs + judgmentOffsetMs)) < -goodWindowMs) {
                 note.resolved = true
                 stats = recordJudgment(stats, JudgmentType.MISS)
                 expiredMisses.add(
@@ -318,6 +326,7 @@ class RhythmJudgeEngine(
 
     fun registerHitMs(padIndex: Int, currentTimeMs: Double): JudgmentFeedback? {
         if (!isCustomMode) return null
+        val effectiveTimeMs = currentTimeMs + judgmentOffsetMs
 
         var bestCandidate: TrackedNote? = null
         var bestAbsDelta = Double.MAX_VALUE
@@ -325,7 +334,7 @@ class RhythmJudgeEngine(
 
         for (note in trackedNotes) {
             if (note.resolved || note.padIndex != padIndex) continue
-            val signedDeltaMs = currentTimeMs - note.targetPosition
+            val signedDeltaMs = effectiveTimeMs - note.targetPosition
             val absDelta = abs(signedDeltaMs)
             if (absDelta <= earlyMissWindowMs && absDelta < bestAbsDelta) {
                 bestAbsDelta = absDelta

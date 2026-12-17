@@ -72,12 +72,12 @@ fun DrumPadGrid(
     modifier: Modifier = Modifier
 ) {
     val rows = DrumPadCatalog.displayGridOrder.chunked(4)
-    val gap = if (compact) 5.dp else 8.dp
+    val gap = if (compact) 4.dp else 8.dp
 
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = if (compact) 12.dp else 16.dp),
+            .padding(horizontal = if (compact) 6.dp else 16.dp),
         verticalArrangement = Arrangement.spacedBy(gap)
     ) {
         rows.forEach { rowPads ->
@@ -161,7 +161,7 @@ private fun DrumPadTile(
         isGoodFlash -> LedCyan.copy(alpha = 0.78f)
         state.isLit -> Color.White
         state.isUpcomingCue -> padColor
-        else -> padColor.copy(alpha = 0.72f)
+        else -> padColor.copy(alpha = 0.84f)
     }
     val borderColor by animateColorAsState(
         targetValue = targetBorderColor,
@@ -186,39 +186,32 @@ private fun DrumPadTile(
         isGoodFlash -> Brush.radialGradient(
             colors = listOf(
                 LedCyan.copy(alpha = 0.26f),
-                padColor.copy(alpha = 0.42f),
+                padColor.copy(alpha = 0.48f),
                 StudioPadIdle
             )
         )
         state.isLit -> Brush.radialGradient(
             colors = listOf(
                 Color.White.copy(alpha = 0.35f),
-                padColor.copy(alpha = (0.72f + 0.25f * state.intensity).coerceAtMost(0.96f)),
-                padColor.copy(alpha = 0.48f)
+                padColor.copy(alpha = (0.76f + 0.22f * state.intensity).coerceAtMost(0.96f)),
+                padColor.copy(alpha = 0.52f)
             )
         )
         state.isUpcomingCue -> Brush.verticalGradient(
             colors = listOf(
-                padColor.copy(alpha = 0.38f),
-                padColor.copy(alpha = 0.16f)
+                padColor.copy(alpha = 0.46f),
+                padColor.copy(alpha = 0.22f)
             )
         )
         else -> Brush.verticalGradient(
             colors = listOf(
-                padColor.copy(alpha = 0.17f),
-                StudioPadIdle
+                padColor.copy(alpha = 0.28f),
+                padColor.copy(alpha = 0.12f)
             )
         )
     }
 
-    val isBrightLit = isPerfectFlash || (state.isLit && !isMissFlash && padColor.luminance() > 0.45f)
-    val codeTextColor = when {
-        isLearning -> LedAmber
-        isMissFlash -> LedCoral
-        isBrightLit -> Color(0xFF0B0D12)
-        state.isLit -> Color.White
-        else -> padColor
-    }
+    val isBrightLit = isPerfectFlash || (state.isLit && !isMissFlash && padColor.luminance() > 0.36f)
     val labelTextColor = when {
         isLearning -> LedAmber
         isMissFlash -> LedCoral.copy(alpha = 0.92f)
@@ -227,7 +220,7 @@ private fun DrumPadTile(
     }
 
     val currentOnPadDown by rememberUpdatedState(onPadDown)
-    val cdText = "${pad.padCode} 패드 ${pad.fullName} ${pad.colorName}, MIDI 노트 ${state.assignedMidiNote}"
+    val cdText = "${pad.column + 1}열 ${pad.padNumber}번 패드 ${pad.fullName} ${pad.colorName}, MIDI 노트 ${state.assignedMidiNote}"
 
     Box(
         modifier = modifier
@@ -342,8 +335,9 @@ private fun DrumPadTile(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = if (compact) 6.dp else 8.dp, vertical = if (compact) 4.dp else 7.dp),
-            verticalArrangement = Arrangement.SpaceBetween
+                .padding(horizontal = if (compact) 4.dp else 8.dp, vertical = if (compact) 3.dp else 6.dp),
+            verticalArrangement = Arrangement.SpaceBetween,
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
             // Top color indicator bar
             Box(
@@ -361,35 +355,62 @@ private fun DrumPadTile(
                     )
             )
 
-            // Prominent P1..P16 number + instrument short name
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.Bottom
+            // Centered pad number (1..16 without P prefix)
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                contentAlignment = Alignment.Center
             ) {
-                Text(
-                    text = pad.padCode,
-                    style = MaterialTheme.typography.titleMedium.copy(
-                        fontSize = if (compact) 16.sp else 20.sp,
-                        lineHeight = if (compact) 18.sp else 22.sp
-                    ),
-                    fontWeight = FontWeight.ExtraBold,
-                    color = codeTextColor,
-                    maxLines = 1
-                )
-                Text(
-                    text = if (isLearning) "대기…" else pad.shortName,
-                    style = if (compact) {
-                        MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp)
-                    } else {
-                        MaterialTheme.typography.labelMedium
-                    },
-                    fontWeight = FontWeight.Bold,
-                    color = labelTextColor,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(7.dp))
+                        .background(
+                            if (isBrightLit) {
+                                Color.White.copy(alpha = 0.76f)
+                            } else {
+                                Color(0xFF05080E).copy(alpha = 0.84f)
+                            }
+                        )
+                        .border(
+                            width = 1.2.dp,
+                            color = if (isBrightLit) Color(0xFF0B0F17) else padColor.copy(alpha = 0.92f),
+                            shape = RoundedCornerShape(7.dp)
+                        )
+                        .padding(horizontal = if (compact) 8.dp else 12.dp, vertical = if (compact) 1.dp else 3.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "${pad.padNumber}",
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontSize = if (compact) 18.sp else 24.sp,
+                            lineHeight = if (compact) 20.sp else 26.sp
+                        ),
+                        fontWeight = FontWeight.Black,
+                        color = when {
+                            isLearning -> LedAmber
+                            isMissFlash -> LedCoral
+                            isBrightLit -> Color(0xFF090D14)
+                            else -> Color.White
+                        },
+                        maxLines = 1
+                    )
+                }
             }
+
+            // Instrument short name centered below pad number
+            Text(
+                text = if (isLearning) "대기…" else pad.shortName,
+                style = if (compact) {
+                    MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, lineHeight = 11.sp)
+                } else {
+                    MaterialTheme.typography.labelMedium
+                },
+                fontWeight = FontWeight.ExtraBold,
+                color = labelTextColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
 
             if (!compact) {
                 Text(

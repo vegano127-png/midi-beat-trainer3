@@ -22,7 +22,28 @@ class MidiLedProtocolTest {
             val pad = DrumPadCatalog.pads[i]
             val led = PadLedColor.forPad(i)
             assertEquals("P${i + 1}", pad.padCode)
+            assertEquals(pad.rowFromBottom + 1, pad.padNumber)
             assertEquals("Pad $i accentHex should match PadLedColor previewHex 1:1", pad.accentHex, led.previewHex)
+        }
+    }
+
+    @Test
+    fun `display grid order numbers every column bottom-to-top as 1-2-3-4`() {
+        assertEquals(
+            listOf(
+                4, 4, 4, 4,
+                3, 3, 3, 3,
+                2, 2, 2, 2,
+                1, 1, 1, 1
+            ),
+            DrumPadCatalog.displayGridOrder.map { it.padNumber }
+        )
+        for (col in 0..3) {
+            val colNumbersBottomToTop = DrumPadCatalog.pads
+                .filter { it.column == col }
+                .sortedBy { it.rowFromBottom }
+                .map { it.padNumber }
+            assertEquals(listOf(1, 2, 3, 4), colNumbersBottomToTop)
         }
     }
 
@@ -73,5 +94,39 @@ class MidiLedProtocolTest {
         // Judge the note at t=1000ms -> resolved, so pad turns off
         engine.registerHitMs(padIndex = 2, currentTimeMs = 1000.0)
         assertFalse(2 in engine.padsWithinLeadTimeMs(currentTimeMs = 1000.0, leadWindowMs = 400.0))
+    }
+
+    @Test
+    fun `horizontal row colors follow yellow, green, blue, red top-to-bottom`() {
+        // Top Row (rowFromBottom == 3): Yellow family (4, 4, 4, 4)
+        DrumPadCatalog.pads.filter { it.rowFromBottom == 3 }.forEach { pad ->
+            val r = (pad.accentHex shr 16) and 0xFF
+            val g = (pad.accentHex shr 8) and 0xFF
+            val b = pad.accentHex and 0xFF
+            assertTrue("Pad ${pad.index} should be in yellow family", r >= 220 && g >= 150 && r > b + 120 && g > b + 100)
+        }
+
+        // 2nd Row from top (rowFromBottom == 2): Green family (3, 3, 3, 3)
+        DrumPadCatalog.pads.filter { it.rowFromBottom == 2 }.forEach { pad ->
+            val r = (pad.accentHex shr 16) and 0xFF
+            val g = (pad.accentHex shr 8) and 0xFF
+            val b = pad.accentHex and 0xFF
+            assertTrue("Pad ${pad.index} should be in green family", g >= 150 && g > r + 60 && g > b + 40)
+        }
+
+        // 3rd Row from top (rowFromBottom == 1): Blue family (2, 2, 2, 2)
+        DrumPadCatalog.pads.filter { it.rowFromBottom == 1 }.forEach { pad ->
+            val r = (pad.accentHex shr 16) and 0xFF
+            val b = pad.accentHex and 0xFF
+            assertTrue("Pad ${pad.index} should be in blue family", b >= 215 && b > r + 140)
+        }
+
+        // Bottom Row (rowFromBottom == 0): Red family (1, 1, 1, 1)
+        DrumPadCatalog.pads.filter { it.rowFromBottom == 0 }.forEach { pad ->
+            val r = (pad.accentHex shr 16) and 0xFF
+            val g = (pad.accentHex shr 8) and 0xFF
+            val b = pad.accentHex and 0xFF
+            assertTrue("Pad ${pad.index} should be in red family", r >= 200 && r > g + 100 && r > b + 120)
+        }
     }
 }
